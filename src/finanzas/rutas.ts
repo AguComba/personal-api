@@ -1,6 +1,7 @@
 import { type Request, Router } from 'express'
 import { z } from 'zod'
 import { colorSchema } from '../dominio/colores.ts'
+import { fechaCivil, mesActual, mesAnterior } from '../dominio/fechas.ts'
 import {
   actualizarCategoria,
   actualizarCuenta,
@@ -20,7 +21,6 @@ import {
   totalesPorCategoria,
 } from './datos.ts'
 import { montoSchema } from './dinero.ts'
-import { fechaCivil, mesActual, mesAnterior } from './fechas.ts'
 import { compararMeses, construirResumen } from './resumen.ts'
 
 // El front copia estos esquemas a mano (el README es el contrato).

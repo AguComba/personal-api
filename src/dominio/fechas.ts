@@ -1,14 +1,19 @@
-// Las fechas de finanzas son **fechas civiles** (`YYYY-MM-DD`), no instantes:
-// un gasto pasó el 15 de agosto, no a las 03:00 UTC del 16. RNF-D2 fija la zona
-// en America/Argentina/Cordoba y dice que se aplica al leer y al escribir, no
-// al guardar.
+// Las **fechas civiles** (`YYYY-MM-DD`) del proyecto: no son instantes. Un gasto
+// pasó el 15 de agosto, no a las 03:00 UTC del 16, y una tarea vence ese día
+// entero. RNF-D2 fija la zona en America/Argentina/Cordoba y dice que se aplica
+// al leer y al escribir, no al guardar.
+//
+// Vive en `dominio/` y no adentro de un módulo porque `transaction.date` y
+// `task.due_date` guardan exactamente el mismo formato y se cortan por mes con
+// las mismas funciones. Entró con finanzas (etapa 3) y subió acá al llegar
+// tareas (etapa 4), que si no tendría que importar del módulo de al lado.
 //
 // Todo acá es puro y el instante entra **como parámetro**, nunca `new Date()`
 // adentro: es la misma regla que ya cumple el pomodoro y es lo único que hace
 // que los casos de fin de mes se puedan probar.
 //
 // El backend no tiene `date-fns` (el front sí) y no hace falta: `Intl` ya trae
-// la base de zonas horarias y esto son cuatro funciones (stack.md §7, pregunta 3).
+// la base de zonas horarias y esto son cinco funciones (stack.md §7, pregunta 3).
 
 const ZONA = 'America/Argentina/Cordoba'
 
@@ -58,8 +63,8 @@ export const rangoDelMes = (mes: string): { desde: string; hasta: string } => {
 }
 
 /**
- * Corre una fecha civil hacia atrás. Es la ventana de "categorías recientes" de
- * RF-F2.
+ * Corre una fecha civil hacia atrás: la ventana de "categorías recientes" de
+ * RF-F2 y el borde inferior de las tareas completadas hoy (RF-T2).
  *
  * La aritmética va en UTC a propósito: los dos extremos son fechas civiles, no
  * instantes, así que no hay zona de la que preocuparse y `Date.UTC` normaliza

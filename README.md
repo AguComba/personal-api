@@ -109,6 +109,12 @@ ruta inexistente sin sesión también (a propósito: no deja enumerar rutas).
 | `DELETE` | `/api/finanzas/movimientos/:id` | cookie | Borra un movimiento |
 | `GET` | `/api/finanzas/resumen` | cookie | Totales del mes y desglose por categoría |
 | `GET` | `/api/finanzas/comparativa` | cookie | El mes contra el anterior, por categoría |
+| `GET` | `/api/tareas/agenda` | cookie | Los pendientes agrupados: vencidas, hoy, próximas y sin fecha |
+| `GET` | `/api/tareas` | cookie | Las tareas de un mes, para el calendario |
+| `POST` | `/api/tareas` | cookie | Crea una tarea |
+| `GET` | `/api/tareas/:id` | cookie | Una tarea |
+| `PATCH` | `/api/tareas/:id` | cookie | Edita **parcialmente** (incluye completar y revertir) |
+| `DELETE` | `/api/tareas/:id` | cookie | Borra una tarea |
 
 `GET /api/health` responde `200` con `{ status: 'ok', uptime, db: 'ok' }`. Si el
 proceso vive pero la base no responde, devuelve **`503`** con
@@ -483,6 +489,109 @@ const comparativaSchema = z.object({
 | `400` | `{ error: 'Id inválido' \| 'Filtros inválidos' \| 'Cambios inválidos' \| 'Cuenta inválida' \| 'Categoría inválida' \| 'Movimiento inválido' \| 'La cuenta o la categoría no existe' \| 'La categoría destino no sirve' }` |
 | `404` | `{ error: 'No encontrada' }` (cuenta, categoría) / `{ error: 'No encontrado' }` (movimiento) |
 | `409` | `{ error, movimientos }` en los borrados con historia; `{ error: 'Ya hay cuentas o categorías' }` en la semilla |
+
+### Tareas (RF-T1 a T5)
+
+**Una sola entidad para tareas y eventos** (alcance §4): con `fecha` la tarea aparece en
+el calendario, sin ella, en la lista de pendientes. No hay tabla de eventos ni un campo
+que los distinga, y **no hay recurrencia, subtareas, prioridades ni hora** (alcance §5.3).
+
+Una tarea completa, que es lo que devuelven todas las rutas — copiar a mano en `web/`:
+
+```ts
+const tareaSchema = z.object({
+  id: z.number(),
+  titulo: z.string(),
+  descripcion: z.string().nullable(),
+  fecha: z.iso.date().nullable(), // civil YYYY-MM-DD, no un instante
+  completadaEn: z.iso.datetime().nullable(),
+  creadaEn: z.iso.datetime(),
+})
+```
+
+**El título es lo único obligatorio.** RF-T1 pide poder anotar un pendiente sin definir
+nada más: la descripción y la fecha llegan después, o nunca.
+
+#### Agenda (RF-T3)
+
+`GET /api/tareas/agenda` → `200`. Sin parámetros: el día lo pone el servidor, en
+Córdoba.
+
+```ts
+const agendaSchema = z.object({
+  hoy: z.iso.date(),
+  vencidas: z.array(tareaSchema), // fecha < hoy, de la más vieja a la más nueva
+  deHoy: z.array(tareaSchema), // fecha = hoy
+  proximas: z.array(tareaSchema), // fecha > hoy, por fecha
+  sinFecha: z.array(tareaSchema), // lo último anotado arriba
+  completadas: z.array(tareaSchema), // las completadas hoy, la última arriba
+})
+```
+
+Los cinco montones son **excluyentes** y una tarea completada sale de los otros cuatro,
+aunque siga vencida.
+
+> **`completadas` son las de hoy, no las de siempre.** Está para que revertir (RF-T2) sea
+> alcanzable después de un toque equivocado; el historial completo se ve en el
+> calendario, que es donde cada tarea está en su día. El corte es por **día civil de
+> Córdoba**: completar algo a las 22:30 del 31 de agosto deja un `completadaEn` que en
+> UTC ya dice 1 de septiembre, y cortando por el texto la tarea desaparecería en el acto.
+
+#### Calendario (RF-T4)
+
+`GET /api/tareas` → `200` con un array de `tarea`, ordenado por fecha y después por id.
+
+| Parámetro | Qué hace |
+|---|---|
+| `mes` | `YYYY-MM`. Por defecto, el mes en curso en Córdoba |
+
+Van las completadas también —el calendario es la única vista donde queda la historia— y
+el front las distingue por `completadaEn`. **Las que no tienen fecha no aparecen**: no
+están en ningún día, y se ven en la agenda.
+
+#### Alta, edición y borrado (RF-T1, RF-T2, RF-T5)
+
+```ts
+// POST /api/tareas
+const tareaNuevaSchema = z.object({
+  titulo: z.string().trim().min(1).max(200),
+  descripcion: z.string().trim().max(2_000).nullish(),
+  fecha: z.iso.date().nullish(),
+})
+
+// PATCH /api/tareas/:id — parcial: lo que no viene, no se toca
+const cambiosSchema = z.object({
+  titulo: z.string().trim().min(1).max(200).optional(),
+  descripcion: z.string().trim().max(2_000).nullable().optional(),
+  fecha: z.iso.date().nullable().optional(),
+  completada: z.boolean().optional(),
+})
+```
+
+**`descripcion` y `fecha` aceptan `null` porque vaciarlas es una edición válida**: mandar
+`fecha: null` devuelve la tarea a los pendientes sin fecha, y mandar una fecha nueva es
+todo lo que hace falta para reprogramarla (RF-T5). Por eso se distingue `undefined` —no
+vino— de `null` —vino vacío—.
+
+**Completar es `completada: true`, un booleano, y no un instante.** El `completadaEn` lo
+pone el servidor: si lo mandara el cliente, el reloj del celular decidiría en qué día
+cae la tarea completada y con eso se rompe el corte de la agenda. Revertir (RF-T2) es
+`completada: false`.
+
+**El borrado es físico**, a diferencia del de una nota. RNF-D3 nombra a las tareas junto
+a las notas, pero el modelo de §4 no le dio a `task` ninguna columna donde archivar: lo
+que una tarea tiene es `completadaEn`, que es el estado que se revierte. Una tarea
+borrada es una que no había que hacer.
+
+#### Códigos
+
+| Código | Cuerpo |
+|---|---|
+| `200` | La tarea (`GET /:id`, `PATCH`), el array del mes o la agenda |
+| `201` | La tarea recién creada (`POST`) |
+| `204` | Sin cuerpo (`DELETE`) |
+| `400` | `{ error: 'Filtros inválidos' \| 'Tarea inválida' \| 'Cambios inválidos' \| 'Id inválido' }` |
+| `404` | `{ error: 'No encontrada' }` |
 
 > La cookie es `HttpOnly` y `SameSite=Lax`: el front no la lee ni la manda a mano, la
 > adjunta el navegador. En producción nginx sirve el SPA y proxea `/api` a este

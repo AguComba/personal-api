@@ -6,7 +6,7 @@ import {
   mesDe,
   rangoDelMes,
   restarDias,
-} from '../../src/finanzas/fechas.ts'
+} from '../../src/dominio/fechas.ts'
 
 describe('fechaCivil', () => {
   it('devuelve el día que era en Córdoba, no en UTC', () => {

@@ -5,6 +5,7 @@ import { rutasAuth } from './auth/rutas.ts'
 import { db } from './db/index.ts'
 import { rutasFinanzas } from './finanzas/rutas.ts'
 import { rutasNotas, rutasTags } from './notas/rutas.ts'
+import { rutasTareas } from './tareas/rutas.ts'
 
 // Express 5 propaga los errores de handlers async solo: no hace falta envolverlos.
 const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
@@ -48,6 +49,7 @@ export const createApp = () => {
   app.use('/api/notas', rutasNotas)
   app.use('/api/tags', rutasTags)
   app.use('/api/finanzas', rutasFinanzas)
+  app.use('/api/tareas', rutasTareas)
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'No encontrado' })

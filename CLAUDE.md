@@ -18,7 +18,7 @@ Vive en `../documentacion/` (fuera de este repo). **`stack.md` es la fuente de v
 | `plan-de-implementacion.md` | En qué etapa estamos y qué bloquea qué |
 | `historias-de-usuario.md` | Las 28 HU, una por requerimiento funcional |
 
-Estado actual: **etapa 3** (finanzas). A `GET /api/health`, las tres de `/api/auth`, las cinco de `/api/notas` y `GET /api/tags` se sumaron las diecisiete de `/api/finanzas`. Faltan tareas (etapa 4) y los cruces (5).
+Estado actual: **etapa 4** (tareas). A `GET /api/health`, las tres de `/api/auth`, las cinco de `/api/notas`, `GET /api/tags` y las diecisiete de `/api/finanzas` se sumaron las seis de `/api/tareas`. Falta la etapa 5 (cruces), que es la que estrena la tabla `link`.
 
 ## Comandos
 
@@ -37,7 +37,7 @@ Node 24 y pnpm 11, fijados en `mise.toml` y `.nvmrc`.
 
 Los tests viven en **`tests/`, espejando la estructura de `src/`** (`src/auth/sesion.ts` → `tests/auth/sesion.test.ts`), no al lado del fuente: `src/` se lee como el mapa de lo que la app hace, y los tests intercalados lo tapan. `tests/` está en el `include` del `tsconfig.json`, así que el typecheck también los cubre.
 
-Se testea solo la lógica de finanzas y fechas (alcance §6) más `src/auth/`; no hay E2E. El `--passWithNoTests` quedó de cuando no había ninguno.
+Se testea solo la lógica de finanzas y fechas (alcance §6) más `src/auth/`; no hay E2E. "Fechas" incluye a `src/tareas/agenda.ts`, que es donde cae el corte del día de RF-T3. El `--passWithNoTests` quedó de cuando no había ninguno.
 
 ## El backend no tiene paso de build
 
@@ -118,6 +118,29 @@ Seis cosas que no son obvias y que se rompen si se tocan de memoria:
 Las agregaciones van con el **query builder** y no con el template `sql` crudo: `transaction` es palabra reservada de SQL y el builder la cita solo.
 
 `POST /api/finanzas/semilla` crea el set inicial y es idempotente. No va como `INSERT` en una migración —una migración es esquema, no se puede repetir ni deshacer— ni al arrancar el proceso, que recrearía lo que se borró a propósito.
+
+## Tareas (`src/tareas/`)
+
+El mismo reparto que notas y finanzas —`rutas.ts` valida y traduce a HTTP, `datos.ts` es todo lo que toca la base—, con una tercera pieza pura: **`agenda.ts` es la que se testea**.
+
+**Una sola entidad para tareas y eventos** (alcance §4): con `fecha` la tarea cae en el calendario, sin ella, en los pendientes. No hay tabla de eventos, ni recurrencia, ni subtareas, ni prioridades, ni hora (§5.3).
+
+Cuatro cosas que no son obvias y que se rompen si se tocan de memoria:
+
+- **La consulta de la agenda trae de más y el corte fino lo hace `armarAgenda`.** SQL pide las pendientes y todo lo completado desde ayer; recién en JS se decide qué es "completada hoy". No se puede cortar en SQL: `completed_at` es un instante en UTC y el día civil de Córdoba empieza tres horas más tarde, así que lo completado después de las 21 quedaría afuera y desaparecería de la pantalla en el acto — justo cuando hace falta poder revertirlo (RF-T2).
+- **"Vencida" es `fecha < hoy`, nunca `<=`.** Una tarea vence al terminar el día, no al empezar: la de hoy va en su propio montón.
+- **`completada` llega como booleano y el `completed_at` lo pone el servidor.** Si el instante lo mandara el cliente, el reloj del celular decidiría en qué día cae la tarea completada.
+- **El borrado es físico.** RNF-D3 nombra a las tareas junto a las notas, pero el modelo de §4 no le dio a `task` ninguna columna donde archivar: lo que una tarea tiene es `completed_at`, que es el estado que se revierte. Si alguna vez hace falta archivar, es una columna y una migración.
+
+`descripcion` y `fecha` aceptan `null` en el `PATCH` porque vaciarlas es una edición válida: `fecha: null` devuelve la tarea a los pendientes sin fecha, y mandar una fecha nueva es todo lo que hace falta para reprogramarla (RF-T5). Por eso se distingue `undefined` de `null`.
+
+## Fechas civiles (`src/dominio/fechas.ts`)
+
+`transaction.date` y `task.due_date` guardan el mismo formato —`YYYY-MM-DD`, una fecha civil y no un instante—, así que las funciones que las cortan por mes son una sola pieza y viven en `dominio/`, al lado de `colores.ts`. Entró con finanzas en la etapa 3 y subió acá al llegar tareas, que si no tendría que importar del módulo de al lado.
+
+**El instante entra como parámetro, nunca `new Date()` adentro.** Las rutas son las que llaman a `fechaCivil(new Date())`. Es lo único que hace probable el caso que importa: a las 22:30 del 31 de agosto en Córdoba, UTC ya está en septiembre.
+
+No hay `date-fns` en el backend (en el front sí) y no hace falta: `Intl` ya trae la base de zonas horarias y esto son cinco funciones (stack.md §7, pregunta 3).
 
 ## SQLite, Drizzle y datos
 

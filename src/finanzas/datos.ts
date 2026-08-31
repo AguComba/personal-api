@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, gte, lte, sql } from 'drizzle-orm'
 import { db } from '../db/index.ts'
 import { account, category, transaction } from '../db/schema.ts'
 import { type Color, colorPorNombre } from '../dominio/colores.ts'
-import { rangoDelMes, restarDias } from './fechas.ts'
+import { rangoDelMes, restarDias } from '../dominio/fechas.ts'
 import type { TipoCategoria, TotalDeCategoria } from './resumen.ts'
 import { CATEGORIAS_INICIALES, CUENTAS_INICIALES } from './semilla.ts'
 
