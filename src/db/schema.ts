@@ -103,6 +103,12 @@ export const transaction = sqliteTable(
   (t) => [
     index('transaction_date_idx').on(t.date),
     index('transaction_account_id_idx').on(t.accountId),
+    // No es por los GROUP BY del resumen (RF-F5, RF-F7): con unos miles de filas
+    // al año SQLite los escanea igual. Es porque con `foreign_keys = ON` cada
+    // borrado o cambio de una `category` recorre `transaction` entera para
+    // verificar la restricción, y el ABM cuenta los movimientos de cada
+    // categoría cada vez que se abre.
+    index('transaction_category_id_idx').on(t.categoryId),
   ],
 )
 

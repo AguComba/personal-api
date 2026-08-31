@@ -22,6 +22,13 @@
       "when": 1786835032129,
       "tag": "0002_notas_fts",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1786839622670,
+      "tag": "0003_even_nextwave",
+      "breakpoints": true
     }
   ]
 }

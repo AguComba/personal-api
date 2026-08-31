@@ -92,6 +92,23 @@ ruta inexistente sin sesión también (a propósito: no deja enumerar rutas).
 | `PATCH` | `/api/notas/:id` | cookie | Edita **parcialmente**: lo que no viene, no se toca |
 | `DELETE` | `/api/notas/:id` | cookie | Borra una nota |
 | `GET` | `/api/tags` | cookie | Los tags en uso, para el filtro |
+| `GET` | `/api/finanzas/rapido` | cookie | Todo lo que necesita la carga rápida, en una petición |
+| `POST` | `/api/finanzas/semilla` | cookie | Crea el set inicial de cuentas y categorías |
+| `GET` | `/api/finanzas/cuentas` | cookie | Las cuentas, con cuántos movimientos tiene cada una |
+| `POST` | `/api/finanzas/cuentas` | cookie | Crea una cuenta |
+| `PATCH` | `/api/finanzas/cuentas/:id` | cookie | Edita **parcialmente** (incluye activar y desactivar) |
+| `DELETE` | `/api/finanzas/cuentas/:id` | cookie | Borra una cuenta sin movimientos |
+| `GET` | `/api/finanzas/categorias` | cookie | Las categorías, filtrables por tipo |
+| `POST` | `/api/finanzas/categorias` | cookie | Crea una categoría |
+| `PATCH` | `/api/finanzas/categorias/:id` | cookie | Edita nombre y color. **El tipo no se toca** |
+| `DELETE` | `/api/finanzas/categorias/:id` | cookie | Borra una categoría, reasignando sus movimientos si hace falta |
+| `GET` | `/api/finanzas/movimientos` | cookie | El mes, filtrable por cuenta y categoría |
+| `POST` | `/api/finanzas/movimientos` | cookie | Registra un movimiento |
+| `GET` | `/api/finanzas/movimientos/:id` | cookie | Un movimiento |
+| `PATCH` | `/api/finanzas/movimientos/:id` | cookie | Edita **parcialmente** |
+| `DELETE` | `/api/finanzas/movimientos/:id` | cookie | Borra un movimiento |
+| `GET` | `/api/finanzas/resumen` | cookie | Totales del mes y desglose por categoría |
+| `GET` | `/api/finanzas/comparativa` | cookie | El mes contra el anterior, por categoría |
 
 `GET /api/health` responde `200` con `{ status: 'ok', uptime, db: 'ok' }`. Si el
 proceso vive pero la base no responde, devuelve **`503`** con
@@ -229,6 +246,243 @@ const tagEnUsoSchema = tagSchema.extend({ notas: z.number() })
 > Lo que el usuario escribe **nunca llega crudo al `MATCH`** — `src/notas/consultas-fts.ts`
 > lo parte por todo lo que no sea letra o número, porque un `:` o unas comillas sueltas
 > hacen que SQLite falle en vez de no encontrar nada.
+
+### Finanzas (RF-F1 a F7)
+
+Dos convenciones mandan sobre todo lo demás en este módulo:
+
+- **Los montos son enteros en centavos y siempre positivos** (RNF-D1). El signo no está
+  en el número: lo da `categoria.tipo`, y **lo dibuja el front**. Un monto con signo
+  duplicaría el tipo y dejaría existir un egreso positivo que ninguna validación barata
+  detecta.
+- **Las fechas son fechas civiles `YYYY-MM-DD`**, no instantes, y los valores por defecto
+  (`fecha` de un movimiento, `mes` de un listado) se calculan en
+  `America/Argentina/Cordoba` (RNF-D2). A las 22:30 del 31 de agosto acá, en UTC ya es
+  septiembre: tomar la fecha en UTC mandaría el gasto al mes que no es.
+
+Las tres entidades — copiar a mano en `web/`:
+
+```ts
+const tipoCuentaSchema = z.enum(['efectivo', 'debito', 'credito'])
+const tipoCategoriaSchema = z.enum(['ingreso', 'egreso'])
+
+const cuentaSchema = z.object({
+  id: z.number(),
+  nombre: z.string(),
+  tipo: tipoCuentaSchema,
+  activa: z.boolean(),
+  movimientos: z.number(), // cuántos la usan; es lo que decide si se puede borrar
+})
+
+const categoriaSchema = z.object({
+  id: z.number(),
+  nombre: z.string(),
+  tipo: tipoCategoriaSchema,
+  color: colorSchema, // los 8 slugs de src/dominio/colores.ts
+  movimientos: z.number(),
+})
+
+const movimientoSchema = z.object({
+  id: z.number(),
+  monto: z.number(), // centavos, positivo
+  fecha: z.iso.date(), // 'YYYY-MM-DD'
+  descripcion: z.string().nullable(),
+  cuenta: z.object({ id: z.number(), nombre: z.string() }),
+  categoria: z.object({
+    id: z.number(),
+    nombre: z.string(),
+    tipo: tipoCategoriaSchema,
+    color: colorSchema,
+  }),
+})
+```
+
+#### Carga rápida y semilla
+
+`GET /api/finanzas/rapido` → `200`. Es todo lo que necesita la pantalla de RF-F2, en una
+sola petición:
+
+```ts
+const rapidoSchema = z.object({
+  cuentaPorDefecto: z.number().nullable(),
+  cuentas: z.array(cuentaSchema), // solo las activas
+  categorias: z.array(categoriaSchema), // egresos, por uso reciente, tope 8
+})
+```
+
+**La cuenta por defecto y las categorías recientes se derivan de los movimientos, no se
+guardan.** Una columna `esPorDefecto` habría que acordarse de cambiarla y terminaría no
+coincidiendo con la cuenta que se usa de verdad.
+
+- `cuentaPorDefecto` es la cuenta del **último movimiento cargado** entre las activas.
+  "Último" es el `id` más alto, no la fecha más nueva: `transaction` no tiene
+  `created_at`, y cargar un gasto con fecha del mes pasado no debería cambiar la cuenta
+  que se ofrece. Sin movimientos, la primera cuenta activa por nombre; **sin cuentas,
+  `null`**, que es la señal de base vacía.
+- `categorias` son las de egreso ordenadas por cuántos movimientos tuvieron en los
+  últimos **90 días**, y a igualdad, por nombre. El campo `movimientos` que viaja es el
+  total histórico, no el de la ventana: la ventana ordena, no se muestra.
+
+`POST /api/finanzas/semilla` → `201 { cuentas: 3, categorias: 10 }`. Crea el set inicial
+(Efectivo, Débito, Tarjeta; ocho categorías de egreso y dos de ingreso, colores derivados
+del nombre). Es **idempotente**: si ya hay una cuenta o una categoría responde
+`409 { error: 'Ya hay cuentas o categorías' }` y no toca nada. Está pensado para el
+estado vacío de la pantalla, no para el arranque del proceso — recrear solo lo que se
+borró a propósito sería peor que no tener semilla.
+
+#### Cuentas y categorías (RF-F3)
+
+`GET /api/finanzas/cuentas` → `200`, ordenadas por nombre. Con `?incluirInactivas=true`
+vienen también las desactivadas; por defecto, no.
+
+`GET /api/finanzas/categorias` → `200`, ordenadas por tipo y nombre. Con
+`?tipo=ingreso|egreso` se filtra.
+
+```ts
+const cuentaNuevaSchema = z.object({ nombre: z.string().trim().min(1).max(40), tipo: tipoCuentaSchema })
+
+const cambiosCuentaSchema = z.object({
+  nombre: z.string().trim().min(1).max(40).optional(),
+  tipo: tipoCuentaSchema.optional(),
+  activa: z.boolean().optional(),
+})
+
+const categoriaNuevaSchema = z.object({
+  nombre: z.string().trim().min(1).max(40),
+  tipo: tipoCategoriaSchema,
+  color: colorSchema.optional(), // sin él, se deriva del nombre
+})
+
+// `tipo` no está y no es un olvido: ver abajo.
+const cambiosCategoriaSchema = z.object({
+  nombre: z.string().trim().min(1).max(40).optional(),
+  color: colorSchema.optional(),
+})
+```
+
+**El tipo de una categoría es inmutable.** Darlo vuelta con movimientos cargados daría
+vuelta el signo de meses ya cerrados y el balance de marzo cambiaría solo. Si el tipo
+está mal y todavía no tiene movimientos, la categoría se borra y se crea de nuevo.
+
+**El color de una categoría sí se elige**, a diferencia del de un tag: hay ABM. Si no se
+manda, se deriva del nombre con el mismo hash estable de `src/dominio/colores.ts`, así el
+camino común no tiene ninguna decisión que tomar.
+
+Los borrados son físicos (RNF-D3), pero los movimientos apuntan a cuenta y categoría con
+una FK `not null`, así que **con historia no se puede borrar y sin ella sí**:
+
+| Caso | Respuesta | La salida |
+|---|---|---|
+| Sin movimientos | `204` | — |
+| Cuenta con movimientos | `409 { error: 'La cuenta tiene movimientos', movimientos: n }` | **Desactivarla**: `PATCH { activa: false }`. Conserva la historia y sale de los selectores |
+| Categoría con movimientos | `409 { error: 'La categoría tiene movimientos', movimientos: n }` | **Reasignar**: `DELETE /categorias/:id?reasignarA=<id>` mueve los movimientos y borra, en una transacción |
+
+`reasignarA` tiene que ser otra categoría **del mismo tipo**; si no, `400 { error: 'La
+categoría destino no sirve' }`. Mandar egresos a una categoría de ingreso daría vuelta el
+signo de todos, que es el mismo motivo por el que el tipo es inmutable.
+
+> No existe `categoria.activa`, y es a propósito: una categoría desactivada seguiría
+> apareciendo en el resumen de todos los meses en que se usó, así que no resolvería nada
+> y sumaría un segundo verbo para el mismo gesto. La reasignación sí deja la base como si
+> la categoría nunca hubiera existido, que es lo que uno quiere al fusionar dos
+> duplicadas.
+
+#### Movimientos (RF-F1, RF-F4, RF-F6)
+
+`GET /api/finanzas/movimientos` → `200`. Tres parámetros, todos opcionales:
+
+| Param | Qué hace |
+|---|---|
+| `mes` | `YYYY-MM`. Por defecto, el mes en curso en Córdoba |
+| `cuenta` | Id de cuenta |
+| `categoria` | Id de categoría |
+
+Ordenados por fecha descendente y, dentro del mismo día, por id descendente: lo último
+cargado arriba, que es donde se lo busca.
+
+```ts
+const movimientoNuevoSchema = z.object({
+  monto: z.int().positive().max(999_999_999_99), // centavos
+  fecha: z.iso.date().optional(), // por defecto, hoy en Córdoba
+  descripcion: z.string().trim().max(200).optional(),
+  cuentaId: z.int().positive(),
+  categoriaId: z.int().positive(),
+})
+
+// Todos opcionales: el PATCH es parcial y lo que no viene no se toca.
+// `descripcion` acepta null porque vaciarla es una edición válida.
+const cambiosMovimientoSchema = z.object({
+  monto: z.int().positive().max(999_999_999_99).optional(),
+  fecha: z.iso.date().optional(),
+  descripcion: z.string().trim().max(200).nullable().optional(),
+  cuentaId: z.int().positive().optional(),
+  categoriaId: z.int().positive().optional(),
+})
+```
+
+**Un `POST` acepta una cuenta inactiva** a propósito: sirve para cargar un gasto viejo de
+una tarjeta ya dada de baja. Lo que no la ofrece son los selectores.
+
+#### Resumen y comparativa (RF-F5, RF-F7)
+
+Los dos toman `?mes=YYYY-MM`, con el mes en curso por defecto.
+
+```ts
+const resumenSchema = z.object({
+  mes: z.string(),
+  ingresos: z.number(),
+  egresos: z.number(),
+  balance: z.number(), // ingresos - egresos; puede ser negativo
+  categorias: z.array(
+    z.object({
+      id: z.number(),
+      nombre: z.string(),
+      tipo: tipoCategoriaSchema,
+      color: colorSchema,
+      total: z.number(),
+      porcentaje: z.number(), // entero, contra el total de su PROPIO tipo
+    }),
+  ),
+})
+
+const comparativaSchema = z.object({
+  mes: z.string(),
+  mesAnterior: z.string(),
+  categorias: z.array(
+    z.object({
+      id: z.number(),
+      nombre: z.string(),
+      tipo: tipoCategoriaSchema,
+      color: colorSchema,
+      actual: z.number(),
+      anterior: z.number(),
+      diferencia: z.number(), // actual - anterior
+      variacion: z.number().nullable(), // % entero; null si el anterior fue 0
+    }),
+  ),
+})
+```
+
+- **El porcentaje es contra el total del propio tipo**, no contra la suma de todo: una
+  categoría de ingreso medida contra los egresos no significa nada, y las dos barras
+  llegan a 100 cada una por separado.
+- La comparativa es la **unión** de los dos meses, no la intersección: lo que aparece de
+  un solo lado va en 0 del otro. Ordena por diferencia **absoluta** — lo que más se movió
+  primero, para arriba o para abajo.
+- `variacion` es **`null`** cuando el mes anterior fue 0, no `100` ni infinito: no existe
+  el porcentaje de aumento sobre nada.
+- Un mes sin movimientos devuelve todo en 0 y la lista vacía. Nunca `NaN`.
+
+#### Códigos
+
+| Código | Cuerpo |
+|---|---|
+| `200` | La entidad (`GET /:id`, `PATCH`), el array del listado, o el resumen |
+| `201` | La entidad recién creada (`POST`); `{ cuentas, categorias }` en la semilla |
+| `204` | Sin cuerpo (`DELETE`) |
+| `400` | `{ error: 'Id inválido' \| 'Filtros inválidos' \| 'Cambios inválidos' \| 'Cuenta inválida' \| 'Categoría inválida' \| 'Movimiento inválido' \| 'La cuenta o la categoría no existe' \| 'La categoría destino no sirve' }` |
+| `404` | `{ error: 'No encontrada' }` (cuenta, categoría) / `{ error: 'No encontrado' }` (movimiento) |
+| `409` | `{ error, movimientos }` en los borrados con historia; `{ error: 'Ya hay cuentas o categorías' }` en la semilla |
 
 > La cookie es `HttpOnly` y `SameSite=Lax`: el front no la lee ni la manda a mano, la
 > adjunta el navegador. En producción nginx sirve el SPA y proxea `/api` a este

@@ -1,0 +1,514 @@
+import { and, asc, count, desc, eq, gte, lte, sql } from 'drizzle-orm'
+import { db } from '../db/index.ts'
+import { account, category, transaction } from '../db/schema.ts'
+import { type Color, colorPorNombre } from '../dominio/colores.ts'
+import { rangoDelMes, restarDias } from './fechas.ts'
+import type { TipoCategoria, TotalDeCategoria } from './resumen.ts'
+import { CATEGORIAS_INICIALES, CUENTAS_INICIALES } from './semilla.ts'
+
+export type { TipoCategoria, TotalDeCategoria }
+
+// Todo lo que toca la base del módulo de finanzas. `rutas.ts` valida y traduce a
+// HTTP; acá adentro no hay `req` ni `res`.
+//
+// Dos reglas que se repiten en todo el archivo:
+//
+// - **Los montos son enteros en centavos y siempre positivos** (RNF-D1). El
+//   signo lo da `category.kind`, no el número: un monto con signo duplicaría el
+//   tipo y dejaría existir un egreso positivo que ninguna validación barata
+//   detecta.
+// - **Antes de borrar o de insertar se verifica, dentro de la misma
+//   transacción.** Con `foreign_keys = ON` una FK que falla sale como excepción
+//   y termina en un 500 genérico; lo que hay que devolver es un 409 o un 400 que
+//   diga qué pasó.
+
+/** La conexión dentro de una transacción abierta. Drizzle no la exporta con nombre. */
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+/** Cuántas categorías ofrece la carga rápida. Ocho entran en pantalla sin scroll. */
+const CATEGORIAS_RAPIDAS = 8
+
+/** La ventana que define "categoría reciente" en RF-F2. */
+const DIAS_RECIENTES = 90
+
+export type TipoCuenta = (typeof account.$inferSelect)['type']
+
+export type Cuenta = {
+  id: number
+  nombre: string
+  tipo: TipoCuenta
+  activa: boolean
+  movimientos: number
+}
+
+export type Categoria = {
+  id: number
+  nombre: string
+  tipo: TipoCategoria
+  color: Color
+  movimientos: number
+}
+
+export type Movimiento = {
+  id: number
+  monto: number
+  fecha: string
+  descripcion: string | null
+  cuenta: { id: number; nombre: string }
+  categoria: { id: number; nombre: string; tipo: TipoCategoria; color: Color }
+}
+
+const contarPorCuenta = (tx: Tx, id: number) =>
+  tx.select({ n: count() }).from(transaction).where(eq(transaction.accountId, id)).get()?.n ?? 0
+
+const contarPorCategoria = (tx: Tx, id: number) =>
+  tx.select({ n: count() }).from(transaction).where(eq(transaction.categoryId, id)).get()?.n ?? 0
+
+// ─── Cuentas (RF-F3) ────────────────────────────────────────────────────────
+
+const columnasCuenta = {
+  id: account.id,
+  nombre: account.name,
+  tipo: account.type,
+  activa: account.active,
+}
+
+export const listarCuentas = ({ incluirInactivas }: { incluirInactivas: boolean }): Cuenta[] =>
+  db
+    .select({ ...columnasCuenta, movimientos: count(transaction.id) })
+    .from(account)
+    .leftJoin(transaction, eq(transaction.accountId, account.id))
+    .where(incluirInactivas ? undefined : eq(account.active, true))
+    .groupBy(account.id)
+    .orderBy(asc(account.name))
+    .all()
+
+export const crearCuenta = ({ nombre, tipo }: { nombre: string; tipo: TipoCuenta }): Cuenta => {
+  const fila = db.insert(account).values({ name: nombre, type: tipo }).returning().get()
+
+  return { id: fila.id, nombre: fila.name, tipo: fila.type, activa: fila.active, movimientos: 0 }
+}
+
+export const actualizarCuenta = (
+  id: number,
+  cambios: { nombre?: string; tipo?: TipoCuenta; activa?: boolean },
+): Cuenta | null =>
+  db.transaction((tx) => {
+    const { nombre, tipo, activa } = cambios
+
+    const fila = tx
+      .update(account)
+      .set({
+        ...(nombre !== undefined && { name: nombre }),
+        ...(tipo !== undefined && { type: tipo }),
+        ...(activa !== undefined && { active: activa }),
+      })
+      .where(eq(account.id, id))
+      .returning()
+      .get()
+
+    if (!fila) return null
+
+    return {
+      id: fila.id,
+      nombre: fila.name,
+      tipo: fila.type,
+      activa: fila.active,
+      movimientos: contarPorCuenta(tx, id),
+    }
+  })
+
+/**
+ * El borrado es físico (RNF-D3), pero solo si la cuenta no tiene historia: los
+ * movimientos apuntan a ella con una FK `not null` y no hay dónde moverlos.
+ *
+ * La salida para una cuenta con movimientos no es borrarla sino **desactivarla**
+ * (`activa: false`), que es justo para lo que existe `account.active`: una
+ * tarjeta que di de baja conserva lo que gasté con ella y deja de aparecer en
+ * los selectores.
+ */
+export const borrarCuenta = (id: number): 'ok' | 'no-existe' | { enUso: number } =>
+  db.transaction((tx) => {
+    const existe = tx.select({ id: account.id }).from(account).where(eq(account.id, id)).get()
+    if (!existe) return 'no-existe'
+
+    const enUso = contarPorCuenta(tx, id)
+    if (enUso > 0) return { enUso }
+
+    tx.delete(account).where(eq(account.id, id)).run()
+
+    return 'ok'
+  })
+
+// ─── Categorías (RF-F3) ─────────────────────────────────────────────────────
+
+const columnasCategoria = {
+  id: category.id,
+  nombre: category.name,
+  tipo: category.kind,
+  color: category.color,
+}
+
+export const listarCategorias = ({ tipo }: { tipo?: TipoCategoria }): Categoria[] =>
+  db
+    .select({ ...columnasCategoria, movimientos: count(transaction.id) })
+    .from(category)
+    .leftJoin(transaction, eq(transaction.categoryId, category.id))
+    .where(tipo ? eq(category.kind, tipo) : undefined)
+    .groupBy(category.id)
+    .orderBy(asc(category.kind), asc(category.name))
+    .all()
+
+export const crearCategoria = ({
+  nombre,
+  tipo,
+  color,
+}: {
+  nombre: string
+  tipo: TipoCategoria
+  color?: Color
+}): Categoria => {
+  const fila = db
+    .insert(category)
+    .values({ name: nombre, kind: tipo, color: color ?? colorPorNombre(nombre) })
+    .returning()
+    .get()
+
+  return { id: fila.id, nombre: fila.name, tipo: fila.kind, color: fila.color, movimientos: 0 }
+}
+
+/**
+ * `tipo` no se puede cambiar y no es un olvido: dar vuelta el `kind` de una
+ * categoría con movimientos daría vuelta el signo de meses ya cerrados, y el
+ * balance de marzo cambiaría solo. Si el tipo está mal y no hay movimientos, la
+ * categoría se borra y se crea de nuevo.
+ */
+export const actualizarCategoria = (
+  id: number,
+  cambios: { nombre?: string; color?: Color },
+): Categoria | null =>
+  db.transaction((tx) => {
+    const { nombre, color } = cambios
+
+    const fila = tx
+      .update(category)
+      .set({
+        ...(nombre !== undefined && { name: nombre }),
+        ...(color !== undefined && { color }),
+      })
+      .where(eq(category.id, id))
+      .returning()
+      .get()
+
+    if (!fila) return null
+
+    return {
+      id: fila.id,
+      nombre: fila.name,
+      tipo: fila.kind,
+      color: fila.color,
+      movimientos: contarPorCategoria(tx, id),
+    }
+  })
+
+/**
+ * Con movimientos y sin destino, devuelve cuántos son para que el ABM ofrezca la
+ * salida: mover los movimientos a otra categoría y recién ahí borrar. Es lo que
+ * hace falta para fusionar "Súper" con "Supermercado".
+ *
+ * El destino tiene que ser del mismo tipo. Mandar egresos a una categoría de
+ * ingreso daría vuelta el signo de todos ellos, que es el mismo motivo por el
+ * que `tipo` es inmutable.
+ */
+export const borrarCategoria = (
+  id: number,
+  reasignarA?: number,
+): 'ok' | 'no-existe' | 'destino-invalido' | { enUso: number } =>
+  db.transaction((tx) => {
+    const origen = tx.select().from(category).where(eq(category.id, id)).get()
+    if (!origen) return 'no-existe'
+
+    const enUso = contarPorCategoria(tx, id)
+
+    if (enUso > 0) {
+      if (reasignarA === undefined) return { enUso }
+
+      const destino = tx.select().from(category).where(eq(category.id, reasignarA)).get()
+      if (!destino || destino.id === id || destino.kind !== origen.kind) return 'destino-invalido'
+
+      tx.update(transaction)
+        .set({ categoryId: reasignarA })
+        .where(eq(transaction.categoryId, id))
+        .run()
+    }
+
+    tx.delete(category).where(eq(category.id, id)).run()
+
+    return 'ok'
+  })
+
+// ─── Movimientos (RF-F1, RF-F4, RF-F6) ──────────────────────────────────────
+
+const columnasMovimiento = {
+  id: transaction.id,
+  monto: transaction.amount,
+  fecha: transaction.date,
+  descripcion: transaction.description,
+  cuentaId: account.id,
+  cuentaNombre: account.name,
+  categoriaId: category.id,
+  categoriaNombre: category.name,
+  categoriaTipo: category.kind,
+  categoriaColor: category.color,
+}
+
+type FilaMovimiento = { [K in keyof typeof columnasMovimiento]: unknown } & {
+  id: number
+  monto: number
+  fecha: string
+  descripcion: string | null
+  cuentaId: number
+  cuentaNombre: string
+  categoriaId: number
+  categoriaNombre: string
+  categoriaTipo: TipoCategoria
+  categoriaColor: Color
+}
+
+const armarMovimiento = (fila: FilaMovimiento): Movimiento => ({
+  id: fila.id,
+  monto: fila.monto,
+  fecha: fila.fecha,
+  descripcion: fila.descripcion,
+  cuenta: { id: fila.cuentaId, nombre: fila.cuentaNombre },
+  categoria: {
+    id: fila.categoriaId,
+    nombre: fila.categoriaNombre,
+    tipo: fila.categoriaTipo,
+    color: fila.categoriaColor,
+  },
+})
+
+/** Un movimiento con sus dos joins, dentro o fuera de una transacción abierta. */
+const leerMovimiento = (conexion: Tx | typeof db, id: number): Movimiento | null => {
+  const fila = conexion
+    .select(columnasMovimiento)
+    .from(transaction)
+    .innerJoin(account, eq(account.id, transaction.accountId))
+    .innerJoin(category, eq(category.id, transaction.categoryId))
+    .where(eq(transaction.id, id))
+    .get()
+
+  return fila ? armarMovimiento(fila) : null
+}
+
+/**
+ * RF-F4: el mes entero, filtrable por cuenta y categoría.
+ *
+ * El filtro de mes compara `YYYY-MM-DD` como texto. Es correcto —el formato
+ * está ordenado— y usa el índice `transaction_date_idx` sin convertir nada a
+ * `Date`, así que no hay ninguna zona horaria en el camino.
+ *
+ * El desempate por `id` desc importa: dentro de un mismo día, lo último cargado
+ * va arriba, que es donde uno lo busca.
+ */
+export const listarMovimientos = ({
+  mes,
+  cuenta,
+  categoria,
+}: {
+  mes: string
+  cuenta?: number
+  categoria?: number
+}): Movimiento[] => {
+  const { desde, hasta } = rangoDelMes(mes)
+
+  return db
+    .select(columnasMovimiento)
+    .from(transaction)
+    .innerJoin(account, eq(account.id, transaction.accountId))
+    .innerJoin(category, eq(category.id, transaction.categoryId))
+    .where(
+      and(
+        gte(transaction.date, desde),
+        lte(transaction.date, hasta),
+        cuenta ? eq(transaction.accountId, cuenta) : undefined,
+        categoria ? eq(transaction.categoryId, categoria) : undefined,
+      ),
+    )
+    .orderBy(desc(transaction.date), desc(transaction.id))
+    .all()
+    .map(armarMovimiento)
+}
+
+export const obtenerMovimiento = (id: number): Movimiento | null => leerMovimiento(db, id)
+
+/**
+ * Una cuenta inactiva se acepta a propósito: sirve para cargar un gasto viejo de
+ * una tarjeta que ya di de baja. Lo que no la ofrece son los selectores.
+ */
+const referenciasValidas = (tx: Tx, cuentaId: number, categoriaId: number) =>
+  Boolean(
+    tx.select({ id: account.id }).from(account).where(eq(account.id, cuentaId)).get() &&
+      tx.select({ id: category.id }).from(category).where(eq(category.id, categoriaId)).get(),
+  )
+
+export const crearMovimiento = (datos: {
+  monto: number
+  fecha: string
+  descripcion?: string
+  cuentaId: number
+  categoriaId: number
+}): Movimiento | 'referencia-invalida' =>
+  db.transaction((tx) => {
+    if (!referenciasValidas(tx, datos.cuentaId, datos.categoriaId)) return 'referencia-invalida'
+
+    const { id } = tx
+      .insert(transaction)
+      .values({
+        amount: datos.monto,
+        date: datos.fecha,
+        description: datos.descripcion ?? null,
+        accountId: datos.cuentaId,
+        categoryId: datos.categoriaId,
+      })
+      .returning({ id: transaction.id })
+      .get()
+
+    return leerMovimiento(tx, id) as Movimiento
+  })
+
+export const actualizarMovimiento = (
+  id: number,
+  cambios: {
+    monto?: number
+    fecha?: string
+    descripcion?: string | null
+    cuentaId?: number
+    categoriaId?: number
+  },
+): Movimiento | null | 'referencia-invalida' =>
+  db.transaction((tx) => {
+    const actual = tx.select().from(transaction).where(eq(transaction.id, id)).get()
+    if (!actual) return null
+
+    const { monto, fecha, descripcion, cuentaId, categoriaId } = cambios
+
+    if (!referenciasValidas(tx, cuentaId ?? actual.accountId, categoriaId ?? actual.categoryId)) {
+      return 'referencia-invalida'
+    }
+
+    tx.update(transaction)
+      .set({
+        ...(monto !== undefined && { amount: monto }),
+        ...(fecha !== undefined && { date: fecha }),
+        ...(descripcion !== undefined && { description: descripcion }),
+        ...(cuentaId !== undefined && { accountId: cuentaId }),
+        ...(categoriaId !== undefined && { categoryId: categoriaId }),
+      })
+      .where(eq(transaction.id, id))
+      .run()
+
+    return leerMovimiento(tx, id) as Movimiento
+  })
+
+export const borrarMovimiento = (id: number): boolean =>
+  Boolean(
+    db.delete(transaction).where(eq(transaction.id, id)).returning({ id: transaction.id }).get(),
+  )
+
+// ─── Carga rápida (RF-F2) ───────────────────────────────────────────────────
+
+/**
+ * Lo que necesita la pantalla más importante del módulo, en una sola petición.
+ *
+ * Las dos cosas que la definen —la cuenta por defecto y las categorías
+ * recientes— **se derivan de los movimientos**, no se guardan. Una columna
+ * `esPorDefecto` habría que acordarse de cambiarla y terminaría no coincidiendo
+ * con la cuenta que uso de verdad; derivada, se corrige sola.
+ *
+ * La cuenta por defecto es la del **último movimiento cargado**, y "último" es
+ * `max(id)`, no `max(date)`: `transaction` no tiene `created_at`, y cargar un
+ * gasto con fecha del mes pasado no debería cambiar la cuenta que se ofrece.
+ */
+export const datosDeCargaRapida = (
+  hoy: string,
+): { cuentaPorDefecto: number | null; cuentas: Cuenta[]; categorias: Categoria[] } => {
+  const cuentas = listarCuentas({ incluirInactivas: false })
+
+  const ultima = db
+    .select({ id: transaction.accountId })
+    .from(transaction)
+    .innerJoin(account, eq(account.id, transaction.accountId))
+    .where(eq(account.active, true))
+    .orderBy(desc(transaction.id))
+    .limit(1)
+    .get()
+
+  const desde = restarDias(hoy, DIAS_RECIENTES)
+
+  // El uso reciente ordena, pero lo que se devuelve es el total de movimientos:
+  // el `count` condicional evita tener que restringir el `leftJoin`, que es
+  // donde se cuela el error clásico —la condición en el `where` lo degrada a
+  // `inner` y desaparecen las categorías que hace rato no se usan—.
+  const recientes = sql<number>`count(case when ${transaction.date} >= ${desde} then 1 end)`
+
+  const categorias = db
+    .select({ ...columnasCategoria, movimientos: count(transaction.id) })
+    .from(category)
+    .leftJoin(transaction, eq(transaction.categoryId, category.id))
+    .where(eq(category.kind, 'egreso'))
+    .groupBy(category.id)
+    .orderBy(desc(recientes), asc(category.name))
+    .limit(CATEGORIAS_RAPIDAS)
+    .all()
+
+  return {
+    // Sin movimientos todavía, la primera cuenta por nombre. Sin cuentas, `null`,
+    // que es lo que dispara el estado vacío con el botón de semilla.
+    cuentaPorDefecto: ultima?.id ?? cuentas[0]?.id ?? null,
+    cuentas,
+    categorias,
+  }
+}
+
+// ─── Resumen y comparativa (RF-F5, RF-F7) ───────────────────────────────────
+
+/**
+ * Los totales de un mes, agrupados por categoría. Es lo único que hace SQL del
+ * resumen: los porcentajes, el balance y la comparación entre dos meses son
+ * lógica pura y viven en `resumen.ts`, donde se pueden probar.
+ *
+ * `innerJoin` desde `transaction`: una categoría sin movimientos ese mes no
+ * aparece, que es lo correcto para un desglose mensual.
+ */
+export const totalesPorCategoria = (mes: string): TotalDeCategoria[] => {
+  const { desde, hasta } = rangoDelMes(mes)
+
+  return db
+    .select({ ...columnasCategoria, total: sql<number>`sum(${transaction.amount})` })
+    .from(transaction)
+    .innerJoin(category, eq(category.id, transaction.categoryId))
+    .where(and(gte(transaction.date, desde), lte(transaction.date, hasta)))
+    .groupBy(category.id)
+    .all()
+}
+
+// ─── Semilla ────────────────────────────────────────────────────────────────
+
+/** Idempotente: con algo cargado no hace nada, para no duplicar ni pisar. */
+export const sembrar = (): { cuentas: number; categorias: number } | 'ya-hay-datos' =>
+  db.transaction((tx) => {
+    const hayCuentas = tx.select({ id: account.id }).from(account).limit(1).get()
+    const hayCategorias = tx.select({ id: category.id }).from(category).limit(1).get()
+    if (hayCuentas || hayCategorias) return 'ya-hay-datos'
+
+    tx.insert(account)
+      .values([...CUENTAS_INICIALES])
+      .run()
+    tx.insert(category)
+      .values(CATEGORIAS_INICIALES.map((c) => ({ ...c, color: colorPorNombre(c.name) })))
+      .run()
+
+    return { cuentas: CUENTAS_INICIALES.length, categorias: CATEGORIAS_INICIALES.length }
+  })

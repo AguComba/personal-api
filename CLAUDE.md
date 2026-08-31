@@ -18,7 +18,7 @@ Vive en `../documentacion/` (fuera de este repo). **`stack.md` es la fuente de v
 | `plan-de-implementacion.md` | En qué etapa estamos y qué bloquea qué |
 | `historias-de-usuario.md` | Las 28 HU, una por requerimiento funcional |
 
-Estado actual: **etapa 2** (notas). A `GET /api/health` y las tres de `/api/auth` se sumaron las cinco de `/api/notas` y `GET /api/tags`, que son las primeras que leen y escriben datos. Faltan finanzas (etapa 3), tareas (4) y los cruces (5).
+Estado actual: **etapa 3** (finanzas). A `GET /api/health`, las tres de `/api/auth`, las cinco de `/api/notas` y `GET /api/tags` se sumaron las diecisiete de `/api/finanzas`. Faltan tareas (etapa 4) y los cruces (5).
 
 ## Comandos
 
@@ -99,6 +99,25 @@ Tres cosas que no son obvias:
 - **Buscar ignora el archivado.** RF-N6 dice que archivar saca del listado pero que la nota sigue siendo buscable: con `q` se busca en todas y cada resultado dice si está archivada.
 
 Los tags no tienen ABM: se crean al vuelo con la nota, se normalizan a minúscula y **el que se queda sin ninguna nota se borra solo**. El color nunca lo elige nadie — sale de `colorPorNombre()`, que es estable, así que el mismo nombre cae siempre en el mismo color sin consultar los que ya existen.
+
+## Finanzas (`src/finanzas/`)
+
+El mismo reparto que notas —`rutas.ts` valida y traduce a HTTP, `datos.ts` es todo lo que toca la base—, pero acá hay una capa más: **`dinero.ts`, `fechas.ts` y `resumen.ts` son puros y son los que se testean**. No es una preferencia de estilo: la regla del proyecto dice que se testea la lógica de finanzas y fechas, así que todo lo que tiene un caso borde silencioso se escribe donde se pueda probar sin abrir la base.
+
+Seis cosas que no son obvias y que se rompen si se tocan de memoria:
+
+- **`transaction.amount` es siempre positivo y el signo lo da `category.kind`.** Un monto con signo duplicaría el tipo y dejaría existir un egreso positivo, un estado contradictorio que ninguna validación barata detecta. El `-` lo dibuja el front.
+- **`aCentavos` es aritmética entera, nunca `parseFloat(x) * 100`** — que para `'19.99'` da 1998.9999999999998. Y con más de dos decimales devuelve `null` en vez de redondear: decidir por el usuario cuánto gastó es peor que rechazarle el número. `formatearMonto` vive ahí aunque ninguna ruta lo use: es la definición de la unidad y el front lo copia.
+- **El instante entra como parámetro en `fechas.ts`, nunca `new Date()` adentro.** Es lo único que hace probable el caso que importa: a las 22:30 del 31 de agosto en Córdoba, UTC ya está en septiembre, y tomar la fecha en UTC manda el gasto al mes que no es. Las rutas son las que llaman a `fechaCivil(new Date())`.
+- **La cuenta por defecto y las categorías recientes de RF-F2 se derivan, no se guardan.** No hay columna `esPorDefecto`: una columna hay que acordarse de cambiarla y termina no coincidiendo con la cuenta que se usa. "La última usada" es `max(id)` y **no `max(date)`** — `transaction` no tiene `created_at`, y cargar un gasto con fecha vieja no debería cambiar lo que se ofrece.
+- **Con `foreign_keys = ON` no se deja fallar a la FK: se cuenta antes, dentro de la misma transacción.** Una FK que revienta sale como 500 genérico; lo que hay que devolver es el 409 con cuántos movimientos hay. Una cuenta con historia se desactiva (`active` existe justo para eso) y una categoría con historia se borra reasignando sus movimientos a otra **del mismo tipo**, que es lo que hace falta para fusionar dos duplicadas.
+- **`category.kind` es inmutable en el `PATCH`.** Darlo vuelta con movimientos cargados daría vuelta el signo de meses ya cerrados y el balance del mes pasado cambiaría solo.
+
+`totalesPorCategoria` es lo único que hace SQL del resumen: agrupa y suma. Los porcentajes, el balance y la unión de las categorías de dos meses los arma `resumen.ts`, porque ahí están los casos que fallan callados —dividir por cero cuando el mes anterior no tuvo esa categoría, un mes vacío devolviendo `NaN`—. Replicar el `GROUP BY` en JS, en cambio, obligaría a traer todas las filas del mes.
+
+Las agregaciones van con el **query builder** y no con el template `sql` crudo: `transaction` es palabra reservada de SQL y el builder la cita solo.
+
+`POST /api/finanzas/semilla` crea el set inicial y es idempotente. No va como `INSERT` en una migración —una migración es esquema, no se puede repetir ni deshacer— ni al arrancar el proceso, que recrearía lo que se borró a propósito.
 
 ## SQLite, Drizzle y datos
 
