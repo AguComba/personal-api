@@ -3,6 +3,7 @@ import { db } from '../db/index.ts'
 import { account, category, transaction } from '../db/schema.ts'
 import { type Color, colorPorNombre } from '../dominio/colores.ts'
 import { rangoDelMes, restarDias } from '../dominio/fechas.ts'
+import { borrarVinculosDe } from '../vinculos/datos.ts'
 import type { TipoCategoria, TotalDeCategoria } from './resumen.ts'
 import { CATEGORIAS_INICIALES, CUENTAS_INICIALES } from './semilla.ts'
 
@@ -412,10 +413,26 @@ export const actualizarMovimiento = (
     return leerMovimiento(tx, id) as Movimiento
   })
 
+/**
+ * Los vínculos del movimiento (RF-N7) se borran en la misma transacción:
+ * `link` es polimórfica y no puede tener foreign keys, así que ese
+ * `on delete cascade` no existe y las filas quedarían apuntando a un id que
+ * SQLite va a volver a usar.
+ */
 export const borrarMovimiento = (id: number): boolean =>
-  Boolean(
-    db.delete(transaction).where(eq(transaction.id, id)).returning({ id: transaction.id }).get(),
-  )
+  db.transaction((tx) => {
+    const borrado = tx
+      .delete(transaction)
+      .where(eq(transaction.id, id))
+      .returning({ id: transaction.id })
+      .get()
+
+    if (!borrado) return false
+
+    borrarVinculosDe(tx, { tipo: 'movimiento', id })
+
+    return true
+  })
 
 // ─── Carga rápida (RF-F2) ───────────────────────────────────────────────────
 

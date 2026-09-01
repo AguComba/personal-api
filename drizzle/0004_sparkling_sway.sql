@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `link_par_idx` ON `link` (`source_type`,`source_id`,`target_type`,`target_id`);

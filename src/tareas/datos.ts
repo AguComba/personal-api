@@ -2,6 +2,7 @@ import { and, asc, eq, gte, isNull, lte, or } from 'drizzle-orm'
 import { db } from '../db/index.ts'
 import { task } from '../db/schema.ts'
 import { rangoDelMes, restarDias } from '../dominio/fechas.ts'
+import { borrarVinculosDe } from '../vinculos/datos.ts'
 import { type Agenda, armarAgenda, type Tarea } from './agenda.ts'
 
 // Todo lo que toca la base del módulo de tareas. `rutas.ts` valida y traduce a
@@ -128,6 +129,17 @@ export const actualizarTarea = (
  * revierte (RF-T2). Una tarea borrada es una que no había que hacer, y no hay
  * pantalla en v1 que la vuelva a mostrar. Si alguna vez hace falta, es una
  * columna y una migración.
+ *
+ * Los vínculos de la tarea (RF-T6) se borran a mano y en la misma transacción:
+ * `link` es polimórfica y no puede tener foreign keys, así que no hay
+ * `on delete cascade` que los limpie solo.
  */
 export const borrarTarea = (id: number): boolean =>
-  db.delete(task).where(eq(task.id, id)).returning({ id: task.id }).get() !== undefined
+  db.transaction((tx) => {
+    const borrada = tx.delete(task).where(eq(task.id, id)).returning({ id: task.id }).get()
+    if (!borrada) return false
+
+    borrarVinculosDe(tx, { tipo: 'tarea', id })
+
+    return true
+  })

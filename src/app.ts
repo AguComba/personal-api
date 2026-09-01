@@ -2,10 +2,13 @@ import { sql } from 'drizzle-orm'
 import express, { type ErrorRequestHandler } from 'express'
 import { requerirSesion } from './auth/requerir-sesion.ts'
 import { rutasAuth } from './auth/rutas.ts'
+import { rutasBusqueda } from './busqueda/rutas.ts'
 import { db } from './db/index.ts'
+import { rutasExport } from './export/rutas.ts'
 import { rutasFinanzas } from './finanzas/rutas.ts'
 import { rutasNotas, rutasTags } from './notas/rutas.ts'
 import { rutasTareas } from './tareas/rutas.ts'
+import { rutasVinculos } from './vinculos/rutas.ts'
 
 // Express 5 propaga los errores de handlers async solo: no hace falta envolverlos.
 const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
@@ -50,6 +53,11 @@ export const createApp = () => {
   app.use('/api/tags', rutasTags)
   app.use('/api/finanzas', rutasFinanzas)
   app.use('/api/tareas', rutasTareas)
+  // Los tres de la etapa 5. Nacen protegidos por estar debajo de la barrera, y
+  // el export más que ninguno: es la base entera en un archivo.
+  app.use('/api/vinculos', rutasVinculos)
+  app.use('/api/busqueda', rutasBusqueda)
+  app.use('/api/export', rutasExport)
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'No encontrado' })

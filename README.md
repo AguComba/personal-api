@@ -115,6 +115,13 @@ ruta inexistente sin sesión también (a propósito: no deja enumerar rutas).
 | `GET` | `/api/tareas/:id` | cookie | Una tarea |
 | `PATCH` | `/api/tareas/:id` | cookie | Edita **parcialmente** (incluye completar y revertir) |
 | `DELETE` | `/api/tareas/:id` | cookie | Borra una tarea |
+| `GET` | `/api/vinculos` | cookie | Los vínculos de una entidad, vistos desde ella |
+| `GET` | `/api/vinculos/candidatos` | cookie | Lo que se puede elegir para vincular |
+| `POST` | `/api/vinculos` | cookie | Vincula dos entidades |
+| `DELETE` | `/api/vinculos/:id` | cookie | Borra un vínculo |
+| `GET` | `/api/busqueda` | cookie | Búsqueda global sobre notas y tareas |
+| `GET` | `/api/export/json` | cookie | La base entera, como descarga |
+| `GET` | `/api/export/notas.zip` | cookie | Las notas como archivos `.md`, en un ZIP |
 
 `GET /api/health` responde `200` con `{ status: 'ok', uptime, db: 'ok' }`. Si el
 proceso vive pero la base no responde, devuelve **`503`** con
@@ -598,6 +605,171 @@ borrada es una que no había que hacer.
 > proceso, así que es same-origin y funciona sin CORS. **En desarrollo el front tiene
 > que proxyear `/api` desde el dev server de Vite** para seguir siendo same-origin; si
 > en cambio pega directo a `localhost:3000`, es cross-origin y la cookie no viaja.
+
+### Vínculos (RF-N7, RF-T6, RF-X2)
+
+`link` es la tabla que hace que los cuatro módulos sean una aplicación y no cuatro:
+relaciona **cualquier entidad con cualquier otra** sin tocar el esquema. Se estrena
+en la etapa 5.
+
+Tres cosas mandan sobre todo lo demás en este módulo:
+
+- **Un vínculo no tiene dirección.** La tabla guarda un origen y un destino porque
+  necesita dos columnas, pero la relación es una sola y se ve desde los dos lados. El
+  par se guarda **ordenado** (por tipo y después por id), así vincular desde un lado y
+  después desde el otro no deja dos filas: el índice único `link_par_idx` lo frena.
+- **`link` no tiene foreign keys** y no puede tenerlas: apunta a tres tablas. Que el
+  otro extremo exista lo verifica el backend al crear el vínculo, y al borrar una nota,
+  una tarea o un movimiento **sus vínculos se borran en la misma transacción**. Sin eso
+  quedarían apuntando a un id que SQLite va a reusar.
+- **Lo que viaja del otro lado no es la entidad completa**, sino lo justo para dibujar
+  una fila y llegar a su pantalla. Un vínculo se lee de reojo; traer el contenido de la
+  nota o los joins del movimiento sería pagar tres detalles enteros por cada fila.
+
+```ts
+const tipoEntidadSchema = z.enum(['nota', 'tarea', 'movimiento'])
+
+const referenciaSchema = z.object({ tipo: tipoEntidadSchema, id: z.int().positive() })
+
+// La entidad del otro lado, según qué es. El front la distingue por `tipo`.
+const vinculadoSchema = z.discriminatedUnion('tipo', [
+  z.object({
+    tipo: z.literal('nota'),
+    id: z.number(),
+    titulo: z.string(),
+    archivada: z.boolean(),
+  }),
+  z.object({
+    tipo: z.literal('tarea'),
+    id: z.number(),
+    titulo: z.string(),
+    fecha: z.iso.date().nullable(),
+    completadaEn: z.iso.datetime().nullable(),
+  }),
+  z.object({
+    tipo: z.literal('movimiento'),
+    id: z.number(),
+    monto: z.number(), // centavos, positivo
+    fecha: z.iso.date(),
+    descripcion: z.string().nullable(),
+    categoria: z.object({
+      nombre: z.string(),
+      tipo: tipoCategoriaSchema,
+      color: colorSchema,
+    }),
+  }),
+])
+
+// `id` es el del vínculo, que es lo que hace falta para borrarlo.
+const vinculoSchema = z.object({ id: z.number(), entidad: vinculadoSchema })
+```
+
+`GET /api/vinculos?tipo=&id=` → `200` con un array de `vinculo`, **el último vinculado
+arriba**. Los dos parámetros son obligatorios. Los tres tipos vienen mezclados y no
+agrupados: lo que distingue a cada fila es su ícono (`sistema-de-diseno.md` §4).
+
+Un vínculo cuya otra punta ya no existe no aparece. No debería llegar a existir —los
+tres módulos limpian al borrar—, pero sin FK que lo garantice, leer es donde se nota.
+
+`GET /api/vinculos/candidatos?q=` → `200` con un array de `vinculado` (sin el `id` del
+vínculo: todavía no hay vínculo). Es el buscador del selector, y **no es el de RF-X1**:
+acá sí entran los movimientos, porque RF-N7 nombra a la transacción como uno de los tres
+destinos posibles.
+
+- **Sin `q` devuelve lo último de cada tipo** —hasta 5 y 5 y 5—, no una lista vacía: el
+  caso común es vincular la nota que estoy escribiendo con la tarea que acabo de anotar
+  o el gasto que acabo de cargar.
+- Las notas las busca FTS5; las tareas y los movimientos, un filtro en JS que ignora
+  acentos (`src/busqueda/coincidencias.ts`). En SQL no se puede: `like` no ignora
+  acentos y el `lower()` de SQLite solo entiende ASCII.
+- Excluir la entidad desde la que se está vinculando y las ya vinculadas es cosa del
+  front, que ya tiene las dos listas.
+
+`POST /api/vinculos` — los dos extremos, en el orden en que los ve la pantalla que lo
+pide:
+
+```ts
+const vinculoNuevoSchema = z.object({
+  origen: referenciaSchema,
+  destino: referenciaSchema,
+})
+```
+
+Devuelve el vínculo **visto desde `origen`**, es decir con `destino` del otro lado, que
+es lo que la pantalla tiene que agregar a su lista.
+
+| Código | Cuándo |
+|---|---|
+| `201` | El vínculo se creó |
+| `200` | Ya existía, y devuelve ese. **Vincular dos veces lo mismo no es un error**: para el usuario tocar dos veces el mismo resultado no es una falla que haya que contarle |
+| `400` | `{ error: 'Vínculo inválido' \| 'No se puede vincular algo consigo mismo' \| 'La entidad no existe' \| 'Filtros inválidos' \| 'Id inválido' }` |
+| `204` | Sin cuerpo (`DELETE`) |
+| `404` | `{ error: 'No encontrado' }` (`DELETE` de un vínculo que ya no está) |
+
+### Búsqueda global (RF-X1)
+
+`GET /api/busqueda?q=` → `200`. **Notas y tareas, no movimientos** (alcance §5.6): un
+gasto no se busca por texto sino por mes, cuenta y categoría, que es lo que hace el
+listado de finanzas.
+
+```ts
+const resultadosSchema = z.object({
+  q: z.string(),
+  notas: z.array(notaEnListaSchema), // con el extracto de FTS5
+  tareas: z.array(tareaSchema),
+})
+```
+
+- Las notas salen del mismo índice FTS5 de RF-N5, con el mismo extracto resaltado, y
+  **alcanzan a las archivadas** (RF-N6). Las tareas se filtran en JS ignorando acentos.
+- Las tareas vienen con **lo pendiente antes que lo hecho** y, dentro de cada montón, lo
+  que vence primero. Las notas, por relevancia.
+- Tope de 20 por tipo.
+- **Una `q` vacía devuelve las dos listas vacías**, no todo: es lo contrario del listado
+  de notas, donde "sin filtro" significa "todo". Acá no hay nada que mostrar de entrada.
+
+### Export (RF-X3)
+
+Las dos rutas son `GET` y **se piden con un link, no con `fetch`**: la cookie la adjunta
+el navegador y la descarga la maneja él. Un `fetch` obligaría a armar un Blob y un
+`<a download>` sintético para terminar en el mismo lugar.
+
+`GET /api/export/json` → `200`, `application/json`, con
+`Content-Disposition: attachment; filename="personal-YYYY-MM-DD.json"` (la fecha, en
+Córdoba). Es la base entera: las ocho tablas con los nombres de la API —no los de las
+columnas— y las relaciones por id. Sale indentado a propósito: existe para poder leerlo
+y versionarlo en otro lado.
+
+```ts
+{
+  version: 1,
+  generadoEn: '2026-08-31T18:00:00.000Z',
+  notas: [{ id, titulo, contenido, creadaEn, modificadaEn, archivada, tags: ['casa'] }],
+  tags: [{ id, nombre, color }],
+  tareas: [{ id, titulo, descripcion, fecha, completadaEn, creadaEn }],
+  cuentas: [{ id, nombre, tipo, activa }],
+  categorias: [{ id, nombre, tipo, color }],
+  movimientos: [{ id, monto, fecha, descripcion, cuentaId, categoriaId }],
+  vinculos: [{ id, origen: { tipo, id }, destino: { tipo, id }, creadoEn }],
+}
+```
+
+Los montos van en **centavos**, como en la base: convertirlos a pesos metería un float
+en el único archivo que existe para no perder nada (RNF-D1).
+
+`GET /api/export/notas.zip` → `200`, `application/zip`, con
+`filename="notas-YYYY-MM-DD.zip"`. Un `.md` por nota, con frontmatter YAML y el Markdown
+tal como está guardado. **Van también las archivadas**: un export parcial no sirve de
+backup, que es para lo que uno lo baja.
+
+El nombre de archivo lleva el id adelante (`0007-mudanza.md`) y no es decorativo: dos
+notas pueden llamarse igual —o no tener título, que con autoguardado es el estado normal
+de una nota recién empezada— y dos archivos con el mismo nombre en un ZIP es un archivo
+pisado.
+
+> **El ZIP se arma a mano** (`src/export/zip.ts`), sin dependencia y sin comprimir: son
+> tres estructuras de campos fijos, entran en cien líneas y el formato no va a cambiar
+> (stack.md §7, pregunta 3).
 
 ## Docker
 

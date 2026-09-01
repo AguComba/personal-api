@@ -18,7 +18,9 @@ Vive en `../documentacion/` (fuera de este repo). **`stack.md` es la fuente de v
 | `plan-de-implementacion.md` | En qué etapa estamos y qué bloquea qué |
 | `historias-de-usuario.md` | Las 28 HU, una por requerimiento funcional |
 
-Estado actual: **etapa 4** (tareas). A `GET /api/health`, las tres de `/api/auth`, las cinco de `/api/notas`, `GET /api/tags` y las diecisiete de `/api/finanzas` se sumaron las seis de `/api/tareas`. Falta la etapa 5 (cruces), que es la que estrena la tabla `link`.
+Estado actual: **etapa 5** (cruces). A `GET /api/health`, las tres de `/api/auth`, las cinco de `/api/notas`, `GET /api/tags`, las diecisiete de `/api/finanzas` y las seis de `/api/tareas` se sumaron las cuatro de `/api/vinculos`, `GET /api/busqueda` y las dos de `/api/export`. La tabla `link` dejó de estar sin usar.
+
+La home ("Hoy", HU-H1 a H5) **no tiene endpoint propio**: se arma en el front con la agenda, el resumen del mes y el listado de notas, que ya existían. Un `/api/home` sería una cuarta consulta que devuelve lo mismo que las tres, y habría que acordarse de invalidarla cuando cambia cualquiera de ellas.
 
 ## Comandos
 
@@ -38,6 +40,8 @@ Node 24 y pnpm 11, fijados en `mise.toml` y `.nvmrc`.
 Los tests viven en **`tests/`, espejando la estructura de `src/`** (`src/auth/sesion.ts` → `tests/auth/sesion.test.ts`), no al lado del fuente: `src/` se lee como el mapa de lo que la app hace, y los tests intercalados lo tapan. `tests/` está en el `include` del `tsconfig.json`, así que el typecheck también los cubre.
 
 Se testea solo la lógica de finanzas y fechas (alcance §6) más `src/auth/`; no hay E2E. "Fechas" incluye a `src/tareas/agenda.ts`, que es donde cae el corte del día de RF-T3. El `--passWithNoTests` quedó de cuando no había ninguno.
+
+La excepción que ya había abierto `consultas-fts.ts` —**lógica pura donde un caso borde no da un resultado distinto sino uno roto o invisible**— es la que cubre lo que sumó la etapa 5: `vinculos/vinculos.ts` (un par mal ordenado duplica el vínculo), `busqueda/coincidencias.ts` (un acento hace que algo no aparezca) y `export/` (un offset mal deja un ZIP que se descarga bien y no abre). Fuera de eso, nada que toque la base se testea.
 
 ## El backend no tiene paso de build
 
@@ -134,6 +138,38 @@ Cuatro cosas que no son obvias y que se rompen si se tocan de memoria:
 
 `descripcion` y `fecha` aceptan `null` en el `PATCH` porque vaciarlas es una edición válida: `fecha: null` devuelve la tarea a los pendientes sin fecha, y mandar una fecha nueva es todo lo que hace falta para reprogramarla (RF-T5). Por eso se distingue `undefined` de `null`.
 
+## Vínculos (`src/vinculos/`)
+
+Es lo que la etapa 5 vino a construir: la tabla `link` deja de estar sin usar y los cuatro módulos pasan a ser una aplicación (alcance §1). El reparto es el de siempre —`rutas.ts` valida y traduce a HTTP, `datos.ts` toca la base— con una tercera pieza pura, `vinculos.ts`, que es la que se testea.
+
+**Un vínculo no tiene dirección.** `link` guarda un origen y un destino porque una tabla necesita dos columnas; para la UI la relación es una sola y se ve desde los dos lados (RF-X2). Todo el módulo existe para que eso sea cierto en la base y no una convención que se cumpla a veces.
+
+Cuatro cosas que no son obvias y que se rompen si se tocan de memoria:
+
+- **El par se guarda ordenado** (`ordenarPar`: por tipo y después por id) y de ahí sale el índice único `link_par_idx` que trajo la migración `0004`. Sin ese orden, vincular la nota 3 con la tarea 7 y después al revés serían dos filas distintas para SQLite y el índice no podría verlo, aunque en pantalla sea un solo vínculo.
+- **`link` no tiene foreign keys y no puede tenerlas**: apunta a tres tablas. Las consecuencias son dos y las dos están escritas en el código: que el otro extremo exista se verifica al crear, dentro de la transacción, y **los tres módulos llaman a `borrarVinculosDe` desde su propio borrado**. Sin eso quedan vínculos apuntando a un id que SQLite va a reusar, y el vínculo reaparece en otra entidad.
+- **Vincular lo ya vinculado devuelve `200` con el que existía, no un `409`.** Tocar dos veces el mismo resultado no es una falla que haya que contarle a nadie; el `onConflictDoNothing` contra el índice único es lo que evita la segunda fila.
+- **Lo que viaja del otro lado no es la entidad completa** sino `Vinculado`: lo justo para dibujar una fila y llegar a su pantalla. Un vínculo se lee de reojo, y traer el contenido de la nota o los joins del movimiento sería pagar tres detalles enteros por cada fila de una lista.
+
+`buscarCandidatos` es el buscador del selector y **no es el de RF-X1**: acá sí entran los movimientos, porque RF-N7 nombra a la transacción. Sin texto devuelve lo último de cada tipo, que es el caso común —vincular con lo que acabo de anotar—, y no una lista vacía.
+
+## Búsqueda global (`src/busqueda/`)
+
+RF-X1, sobre notas y tareas. Los movimientos no entran (alcance §5.6): un gasto no se busca por texto sino por mes, cuenta y categoría.
+
+**Las notas las busca FTS5 y las tareas, un filtro en JS.** No es inconsistencia: un segundo índice FTS5 con sus tres triggers es mucho esquema para unos títulos cortos de un solo usuario. Lo que sí hace falta es que las dos búsquedas se comporten igual, y en SQL eso no se puede — `like` no ignora acentos y el `lower()` de SQLite solo entiende ASCII, así que `LIKE '%cafe%'` no encuentra "Café". De ahí `coincidencias.ts`, que es puro y se testea.
+
+**Una `q` vacía devuelve las dos listas vacías**, no todo. Es lo contrario del listado de notas, donde "sin filtro" significa "todo": en un buscador global no hay una lista de entrada que mostrar.
+
+## Export (`src/export/`)
+
+RF-X3 y el principio P5: los datos son míos y portables. Dos rutas `GET`, pensadas para pedirse **con un link y no con `fetch`** — la cookie la adjunta el navegador y la descarga la maneja él.
+
+- `datos.ts` vuelca la base con los **nombres de la API**, no los de las columnas: que adentro se llame `due_date` es detalle de SQLite. Los montos siguen en centavos (RNF-D1): pasarlos a pesos metería un float en el único archivo que existe para no perder nada.
+- `markdown.ts` es puro. **El nombre de archivo lleva el id adelante** (`0007-mudanza.md`) porque dos notas pueden llamarse igual —o no tener título, que con autoguardado es el estado normal de una recién empezada— y dos nombres iguales en un ZIP son un archivo pisado.
+- `zip.ts` **arma el ZIP a mano, sin dependencia y sin comprimir**. Son tres estructuras de campos fijos —encabezado local, directorio central, fin del directorio— en cien líneas, y el formato no va a cambiar: es la pregunta 3 de stack.md §7 contestada. Sin comprimir no hace falta `deflate` ni zip64.
+- Las dos rutas exportan **también lo archivado**: un export parcial no sirve de backup, que es para lo que uno lo baja.
+
 ## Fechas civiles (`src/dominio/fechas.ts`)
 
 `transaction.date` y `task.due_date` guardan el mismo formato —`YYYY-MM-DD`, una fecha civil y no un instante—, así que las funciones que las cortan por mes son una sola pieza y viven en `dominio/`, al lado de `colores.ts`. Entró con finanzas en la etapa 3 y subió acá al llegar tareas, que si no tendría que importar del módulo de al lado.
@@ -145,7 +181,7 @@ No hay `date-fns` en el backend (en el front sí) y no hace falta: `Intl` ya tra
 ## SQLite, Drizzle y datos
 
 - `src/db/index.ts` abre la conexión y exporta el singleton `db` (Drizzle) y el `sqlite` crudo. **Los cuatro pragmas se aplican ahí, antes de cualquier query** — `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`, `synchronous = NORMAL`. Sin `foreign_keys = ON` las FK del schema son decorativas y SQLite no avisa.
-- `src/db/schema.ts` tiene el modelo completo del alcance §4: las 8 tablas, `link` incluida aunque recién se use en la etapa 5.
+- `src/db/schema.ts` tiene el modelo completo del alcance §4: las 8 tablas, `link` incluida — que se estrenó en la etapa 5.
 - `src/db/migrar.ts` expone `migrarDb()`, que `src/index.ts` llama **antes del `listen()`**. No hay paso de migración en el deploy.
 - `drizzle/` son las migraciones generadas y **se commitean**. Biome las ignora a propósito: las escribe drizzle-kit y reformatearlas rompe el lint en cada `db:generate`.
 
@@ -159,7 +195,7 @@ El schema se cambia siempre en el `.ts` y después `pnpm db:generate`; nunca al 
 - El tokenizador lleva `remove_diacritics 2`: sin eso, buscar "cafe" no encuentra "café" y la búsqueda en español falla la mitad de las veces.
 - Si alguna vez el índice queda desfasado, `INSERT INTO note_fts(note_fts) VALUES('rebuild')` lo reconstruye desde `note`.
 
-**`link`** — la tabla de relación genérica (`source_type`, `source_id`, `target_type`, `target_id`) es polimórfica y sin foreign keys, con un índice por cada extremo porque los vínculos se leen en los dos sentidos.
+**`link`** — la tabla de relación genérica (`source_type`, `source_id`, `target_type`, `target_id`) es polimórfica y sin foreign keys, con un índice por cada extremo porque los vínculos se leen en los dos sentidos, y desde la etapa 5 un **índice único sobre los cuatro campos**. Ese índice solo sirve porque el par se guarda ordenado: ver `src/vinculos/`.
 
 **Convenciones de datos** (alcance §4):
 

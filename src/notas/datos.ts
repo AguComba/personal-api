@@ -2,6 +2,7 @@ import { eq, inArray, notExists, sql } from 'drizzle-orm'
 import { db } from '../db/index.ts'
 import { note, noteTag, tag } from '../db/schema.ts'
 import { colorPorNombre } from '../dominio/colores.ts'
+import { borrarVinculosDe } from '../vinculos/datos.ts'
 import { expresionFts } from './consultas-fts.ts'
 
 // Todo lo que toca la base del módulo de notas. Las rutas de `rutas.ts` validan
@@ -260,11 +261,19 @@ export const actualizarNota = (
     }
   })
 
-/** Borrado físico. Las filas de `note_tag` se van con la nota por el `on delete cascade`. */
+/**
+ * Borrado físico. Las filas de `note_tag` se van con la nota por el `on delete
+ * cascade`; **las de `link` hay que borrarlas a mano** (RF-N7), porque la tabla
+ * es polimórfica y no puede tener foreign keys. Sin eso quedan vínculos
+ * apuntando a un id que SQLite va a volver a usar, y el vínculo reaparece en
+ * otra nota.
+ */
 export const borrarNota = (id: number): boolean =>
   db.transaction((tx) => {
     const borrada = tx.delete(note).where(eq(note.id, id)).returning({ id: note.id }).get()
     if (!borrada) return false
+
+    borrarVinculosDe(tx, { tipo: 'nota', id })
 
     tx.delete(tag)
       .where(notExists(tx.select({ x: sql`1` }).from(noteTag).where(eq(noteTag.tagId, tag.id))))

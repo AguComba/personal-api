@@ -1,8 +1,8 @@
-import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import { COLORES } from '../dominio/colores.ts'
 
 // El modelo completo del alcance §4. Está entero desde la etapa 0 aunque varias
-// tablas recién se usen más adelante: `link` no se consulta hasta la etapa 5.
+// tablas recién se usen más adelante: `link` no se consultó hasta la etapa 5.
 //
 // Convenciones (alcance §4):
 // - Los montos son enteros en centavos (RNF-D1). Nunca `real`.
@@ -115,6 +115,15 @@ export const transaction = sqliteTable(
 // Relación genérica entre entidades: polimórfica y sin foreign keys a propósito.
 // Permite vincular cualquier cosa con cualquier cosa sin tocar el esquema, y los
 // vínculos se leen en los dos sentidos, por eso los dos índices.
+//
+// **Sin FK, nadie borra las filas huérfanas.** Al borrar una nota, una tarea o
+// un movimiento hay que borrar sus vínculos a mano: lo hace `borrarVinculosDe`
+// de `src/vinculos/datos.ts`, llamada desde los tres módulos.
+//
+// El par se guarda **ordenado** (por tipo y después por id, `ordenarPar` en
+// `src/vinculos/vinculos.ts`), y por eso el índice único alcanza para que no
+// existan dos filas para el mismo vínculo. Sin ese orden, A→B y B→A serían dos
+// filas distintas para una relación que en la UI es una sola (RF-X2).
 export const link = sqliteTable(
   'link',
   {
@@ -128,5 +137,6 @@ export const link = sqliteTable(
   (t) => [
     index('link_source_idx').on(t.sourceType, t.sourceId),
     index('link_target_idx').on(t.targetType, t.targetId),
+    uniqueIndex('link_par_idx').on(t.sourceType, t.sourceId, t.targetType, t.targetId),
   ],
 )
