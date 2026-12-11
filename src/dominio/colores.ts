@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /**
- * Los colores de `tag.color` y `category.color` son una lista cerrada de slugs,
+ * Los colores de `category.color` son una lista cerrada de slugs,
  * no hex libres (documentacion/sistema-de-diseno.md).
  *
  * El motivo es el modo oscuro: un hex elegido sobre fondo blanco se apaga sobre
@@ -26,9 +26,10 @@ export const colorSchema = z.enum(COLORES)
 export type Color = z.infer<typeof colorSchema>
 
 /**
- * RF-N3: los tags se crean al vuelo al escribirlos, así que nadie elige el
- * color. Se deriva del nombre para que el mismo tag caiga siempre en el mismo
- * color, sin guardar nada más ni consultar los que ya existen.
+ * El color por defecto de una categoría nueva, derivado del nombre: la misma
+ * categoría cae siempre en el mismo color sin consultar las que ya existen.
+ * Nació para los tags creados al vuelo (RF-N3, retirado en la etapa 6) y quedó
+ * para la carga rápida, que crea categorías sin preguntar el color.
  *
  * Es un djb2 recortado: no necesita ser criptográfico, solo estable.
  */

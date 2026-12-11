@@ -3,9 +3,11 @@ import { db } from '../db/index.ts'
 import { account, category, transaction } from '../db/schema.ts'
 import { type Color, colorPorNombre } from '../dominio/colores.ts'
 import { rangoDelMes, restarDias } from '../dominio/fechas.ts'
-import { borrarVinculosDe } from '../vinculos/datos.ts'
+import { coincide, terminosDe } from './busqueda.ts'
 import type { TipoCategoria, TotalDeCategoria } from './resumen.ts'
+import type { EgresoDelDia } from './ritmo.ts'
 import { CATEGORIAS_INICIALES, CUENTAS_INICIALES } from './semilla.ts'
+import type { TotalDeMes } from './tendencia.ts'
 
 export type { TipoCategoria, TotalDeCategoria }
 
@@ -309,12 +311,20 @@ const leerMovimiento = (conexion: Tx | typeof db, id: number): Movimiento | null
   return fila ? armarMovimiento(fila) : null
 }
 
+/** El tope de una búsqueda sin mes: alcanza para encontrar y no para traer todo. */
+const RESULTADOS_MAXIMOS = 200
+
 /**
- * RF-F4: el mes entero, filtrable por cuenta y categoría.
+ * RF-F4: el mes entero, filtrable por cuenta, categoría y texto.
  *
  * El filtro de mes compara `YYYY-MM-DD` como texto. Es correcto —el formato
  * está ordenado— y usa el índice `transaction_date_idx` sin convertir nada a
  * `Date`, así que no hay ninguna zona horaria en el camino.
+ *
+ * Con `q`, el mes es opcional: sin mes se busca en todo el historial, porque lo
+ * que se busca por nombre ("karting") casi nunca se sabe de qué mes era. El
+ * texto se filtra en JS (ver `busqueda.ts`) contra la descripción, la categoría
+ * y la cuenta, y una búsqueda sin mes corta en `RESULTADOS_MAXIMOS`.
  *
  * El desempate por `id` desc importa: dentro de un mismo día, lo último cargado
  * va arriba, que es donde uno lo busca.
@@ -323,22 +333,24 @@ export const listarMovimientos = ({
   mes,
   cuenta,
   categoria,
+  q,
 }: {
-  mes: string
+  mes?: string
   cuenta?: number
   categoria?: number
+  q?: string
 }): Movimiento[] => {
-  const { desde, hasta } = rangoDelMes(mes)
+  const rango = mes ? rangoDelMes(mes) : undefined
 
-  return db
+  const movimientos = db
     .select(columnasMovimiento)
     .from(transaction)
     .innerJoin(account, eq(account.id, transaction.accountId))
     .innerJoin(category, eq(category.id, transaction.categoryId))
     .where(
       and(
-        gte(transaction.date, desde),
-        lte(transaction.date, hasta),
+        rango ? gte(transaction.date, rango.desde) : undefined,
+        rango ? lte(transaction.date, rango.hasta) : undefined,
         cuenta ? eq(transaction.accountId, cuenta) : undefined,
         categoria ? eq(transaction.categoryId, categoria) : undefined,
       ),
@@ -346,6 +358,15 @@ export const listarMovimientos = ({
     .orderBy(desc(transaction.date), desc(transaction.id))
     .all()
     .map(armarMovimiento)
+
+  const terminos = q ? terminosDe(q) : []
+  if (terminos.length === 0) return movimientos
+
+  const encontrados = movimientos.filter((m) =>
+    coincide(`${m.descripcion ?? ''} ${m.categoria.nombre} ${m.cuenta.nombre}`, terminos),
+  )
+
+  return mes ? encontrados : encontrados.slice(0, RESULTADOS_MAXIMOS)
 }
 
 export const obtenerMovimiento = (id: number): Movimiento | null => leerMovimiento(db, id)
@@ -449,26 +470,9 @@ export const actualizarMovimiento = (
     return leerMovimiento(tx, id) as Movimiento
   })
 
-/**
- * Los vínculos del movimiento (RF-N7) se borran en la misma transacción:
- * `link` es polimórfica y no puede tener foreign keys, así que ese
- * `on delete cascade` no existe y las filas quedarían apuntando a un id que
- * SQLite va a volver a usar.
- */
 export const borrarMovimiento = (id: number): boolean =>
-  db.transaction((tx) => {
-    const borrado = tx
-      .delete(transaction)
-      .where(eq(transaction.id, id))
-      .returning({ id: transaction.id })
-      .get()
-
-    if (!borrado) return false
-
-    borrarVinculosDe(tx, { tipo: 'movimiento', id })
-
-    return true
-  })
+  db.delete(transaction).where(eq(transaction.id, id)).returning({ id: transaction.id }).get() !==
+  undefined
 
 // ─── Carga rápida (RF-F2) ───────────────────────────────────────────────────
 
@@ -527,6 +531,9 @@ export const datosDeCargaRapida = (
 
 // ─── Resumen y comparativa (RF-F5, RF-F7) ───────────────────────────────────
 
+/** El total neto de un movimiento: un reintegro resta de su categoría. */
+const montoNeto = sql<number>`sum(case when ${transaction.refund} then -${transaction.amount} else ${transaction.amount} end)`
+
 /**
  * Los totales de un mes, agrupados por categoría. Es lo único que hace SQL del
  * resumen: los porcentajes, el balance y la comparación entre dos meses son
@@ -546,12 +553,51 @@ export const totalesPorCategoria = (mes: string): TotalDeCategoria[] => {
   return db
     .select({
       ...columnasCategoria,
-      total: sql<number>`sum(case when ${transaction.refund} then -${transaction.amount} else ${transaction.amount} end)`,
+      total: montoNeto,
     })
     .from(transaction)
     .innerJoin(category, eq(category.id, transaction.categoryId))
     .where(and(gte(transaction.date, desde), lte(transaction.date, hasta)))
     .groupBy(category.id)
+    .all()
+}
+
+// ─── Tendencia y ritmo ──────────────────────────────────────────────────────
+
+/**
+ * Los totales por mes y por tipo entre dos meses inclusive, netos de
+ * reintegros con la misma regla que `totalesPorCategoria`. Solo trae los meses
+ * con movimientos: los vacíos los completa `armarTendencia`.
+ */
+export const totalesPorMes = (desde: string, hasta: string): TotalDeMes[] => {
+  const mes = sql<string>`substr(${transaction.date}, 1, 7)`
+
+  return db
+    .select({ mes, tipo: category.kind, total: montoNeto })
+    .from(transaction)
+    .innerJoin(category, eq(category.id, transaction.categoryId))
+    .where(
+      and(
+        gte(transaction.date, rangoDelMes(desde).desde),
+        lte(transaction.date, rangoDelMes(hasta).hasta),
+      ),
+    )
+    .groupBy(mes, category.kind)
+    .all()
+}
+
+/** El egreso neto de cada día del mes que tuvo alguno. Lo acumula `armarRitmo`. */
+export const egresosPorDia = (mes: string): EgresoDelDia[] => {
+  const { desde, hasta } = rangoDelMes(mes)
+
+  return db
+    .select({ fecha: transaction.date, total: montoNeto })
+    .from(transaction)
+    .innerJoin(category, eq(category.id, transaction.categoryId))
+    .where(
+      and(eq(category.kind, 'egreso'), gte(transaction.date, desde), lte(transaction.date, hasta)),
+    )
+    .groupBy(transaction.date)
     .all()
 }
 

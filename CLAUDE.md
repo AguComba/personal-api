@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Backend del proyecto personal: una app self-hosted en una Raspberry Pi de la red de casa, **un solo usuario**, accesible por IP en la LAN y por Tailscale cuando se está afuera. Reemplaza notas, finanzas, calendario/tareas y pomodoro con un modelo de datos común.
+Backend del proyecto personal: una app de **finanzas personales** self-hosted en una Raspberry Pi de la red de casa, **un solo usuario**, accesible por IP en la LAN y por Tailscale cuando se está afuera. Nació reemplazando notas, finanzas, calendario/tareas y pomodoro; en la etapa 6 se retiró todo lo que no era finanzas, porque era lo único que se usaba.
 
 El proyecto se escribe en español: código, comentarios, commits y documentación.
 
@@ -13,14 +13,16 @@ Vive en `../documentacion/` (fuera de este repo). **`stack.md` es la fuente de v
 | Archivo | Cuándo leerlo |
 |---|---|
 | `stack.md` | Antes de tocar cualquier decisión de tecnología, versión o dependencia |
-| `sistema-de-diseno.md` | Solo por §3.3: `tag.color` y `category.color` guardan uno de 8 slugs, no un hex |
+| `sistema-de-diseno.md` | Solo por §3.3: `category.color` guarda uno de 8 slugs, no un hex |
 | `alcance-proyecto-personal.md` | Modelo de datos (§4), requerimientos RF/RNF (§5, §7) y qué está fuera de alcance (§6) |
 | `plan-de-implementacion.md` | En qué etapa estamos y qué bloquea qué |
-| `historias-de-usuario.md` | Las 28 HU, una por requerimiento funcional |
+| `historias-de-usuario.md` | Las HU, una por requerimiento funcional |
 
-Estado actual: **etapa 5** (cruces). A `GET /api/health`, las tres de `/api/auth`, las cinco de `/api/notas`, `GET /api/tags`, las diecisiete de `/api/finanzas` y las seis de `/api/tareas` se sumaron las cuatro de `/api/vinculos`, `GET /api/busqueda` y las dos de `/api/export`. La tabla `link` dejó de estar sin usar.
+Estado actual: **etapa 6** (retiro y rediseño). Quedan `GET /api/health`, las tres de `/api/auth`, las diecinueve de `/api/finanzas` —con `tendencia` y `ritmo`, que llegaron para el tablero— y `GET /api/export/json`. Notas, tags, tareas, vínculos y la búsqueda global se borraron, y la migración `0006_retirar_modulos` hace el DROP de sus tablas.
 
-La home ("Hoy", HU-H1 a H5) **no tiene endpoint propio**: se arma en el front con la agenda, el resumen del mes y el listado de notas, que ya existían. Un `/api/home` sería una cuarta consulta que devuelve lo mismo que las tres, y habría que acordarse de invalidarla cuando cambia cualquiera de ellas.
+La home del front (el tablero) **no tiene endpoint propio**: se arma con `rapido`, `resumen`, `ritmo` y `movimientos`, que ya existían o son reusables. Un `/api/home` devolvería lo mismo y habría que acordarse de invalidarlo.
+
+**La CLI de `../cli/` consume `/api/finanzas` por HTTP**: `resumen`, `comparativa`, `movimientos` (sin `q`, con el mes en curso por defecto), `cuentas` y `categorias`. Cambiar la forma de esas respuestas rompe la CLI y la skill `finanzas`.
 
 ## Comandos
 
@@ -39,9 +41,7 @@ Node 24 y pnpm 11, fijados en `mise.toml` y `.nvmrc`.
 
 Los tests viven en **`tests/`, espejando la estructura de `src/`** (`src/auth/sesion.ts` → `tests/auth/sesion.test.ts`), no al lado del fuente: `src/` se lee como el mapa de lo que la app hace, y los tests intercalados lo tapan. `tests/` está en el `include` del `tsconfig.json`, así que el typecheck también los cubre.
 
-Se testea solo la lógica de finanzas y fechas (alcance §6) más `src/auth/`; no hay E2E. "Fechas" incluye a `src/tareas/agenda.ts`, que es donde cae el corte del día de RF-T3. El `--passWithNoTests` quedó de cuando no había ninguno.
-
-La excepción que ya había abierto `consultas-fts.ts` —**lógica pura donde un caso borde no da un resultado distinto sino uno roto o invisible**— es la que cubre lo que sumó la etapa 5: `vinculos/vinculos.ts` (un par mal ordenado duplica el vínculo), `busqueda/coincidencias.ts` (un acento hace que algo no aparezca) y `export/` (un offset mal deja un ZIP que se descarga bien y no abre). Fuera de eso, nada que toque la base se testea.
+Se testea solo la lógica de finanzas y fechas (alcance §6) más `src/auth/`; no hay E2E. Fuera de eso, nada que toque la base se testea. El `--passWithNoTests` quedó de cuando no había ninguno.
 
 ## El backend no tiene paso de build
 
@@ -92,87 +92,38 @@ Todo vive en `src/auth/` y **no usa ninguna dependencia**: `node:crypto` alcanza
 
 `password.ts` y `sesion.ts` son la excepción a "se testea solo finanzas y fechas": son lógica pura y el único punto donde un bug silencioso deja el backend abierto sin que se note probando a mano.
 
-## Notas (`src/notas/`)
-
-`rutas.ts` valida y traduce a HTTP; `datos.ts` es todo lo que toca la base y no ve un `req` ni un `res`. El driver es síncrono, así que las consultas se cierran con `.all()` / `.get()` / `.run()` y las transacciones son transacciones de verdad, sin await de por medio.
-
-Tres cosas que no son obvias:
-
-- **`consultas-fts.ts` es la única pieza del módulo que se testea.** Lo que se escribe en el buscador no puede llegar crudo al `MATCH`: `AND`, `NEAR`, `columna:` y las comillas son sintaxis de FTS5, y un carácter suelto hace que SQLite **falle**, no que no encuentre nada. La defensa es partir por todo lo que no sea letra o número, así ningún carácter con significado sobrevive y cada token se puede encomillar sin escapar. Es lógica pura donde un caso borde rompe la pantalla entera.
-- **El `PATCH` es parcial de verdad**: lo que no viene en el cuerpo no se toca. Es lo que permite que el autoguardado del front mande solo `contenido` cada vez que se deja de escribir, sin pisar los tags ni el archivado. Un `PUT` que reemplace la nota entera los borraría.
-- **Buscar ignora el archivado.** RF-N6 dice que archivar saca del listado pero que la nota sigue siendo buscable: con `q` se busca en todas y cada resultado dice si está archivada.
-
-Los tags no tienen ABM: se crean al vuelo con la nota, se normalizan a minúscula y **el que se queda sin ninguna nota se borra solo**. El color nunca lo elige nadie — sale de `colorPorNombre()`, que es estable, así que el mismo nombre cae siempre en el mismo color sin consultar los que ya existen.
-
 ## Finanzas (`src/finanzas/`)
 
-El mismo reparto que notas —`rutas.ts` valida y traduce a HTTP, `datos.ts` es todo lo que toca la base—, pero acá hay una capa más: **`dinero.ts`, `fechas.ts` y `resumen.ts` son puros y son los que se testean**. No es una preferencia de estilo: la regla del proyecto dice que se testea la lógica de finanzas y fechas, así que todo lo que tiene un caso borde silencioso se escribe donde se pueda probar sin abrir la base.
+`rutas.ts` valida y traduce a HTTP; `datos.ts` es todo lo que toca la base y no ve un `req` ni un `res`. El driver es síncrono, así que las consultas se cierran con `.all()` / `.get()` / `.run()` y las transacciones son transacciones de verdad, sin await de por medio. Hay una capa más: **`dinero.ts`, `resumen.ts`, `tendencia.ts`, `ritmo.ts` y `busqueda.ts` son puros y son los que se testean** (más `../dominio/fechas.ts`). No es una preferencia de estilo: la regla del proyecto dice que se testea la lógica de finanzas y fechas, así que todo lo que tiene un caso borde silencioso se escribe donde se pueda probar sin abrir la base.
 
 Seis cosas que no son obvias y que se rompen si se tocan de memoria:
 
 - **`transaction.amount` es siempre positivo y el signo lo da `category.kind`.** Un monto con signo duplicaría el tipo y dejaría existir un egreso positivo, un estado contradictorio que ninguna validación barata detecta. El `-` lo dibuja el front. La única vuelta es `transaction.refund`: un reintegro va en la categoría de egreso que devuelve y **resta de ella** en vez de contar como ingreso. Solo se acepta en categorías de egreso, y `totalesPorCategoria` suma neto, así que una categoría puede cerrar un mes en negativo.
 - **`aCentavos` es aritmética entera, nunca `parseFloat(x) * 100`** — que para `'19.99'` da 1998.9999999999998. Y con más de dos decimales devuelve `null` en vez de redondear: decidir por el usuario cuánto gastó es peor que rechazarle el número. `formatearMonto` vive ahí aunque ninguna ruta lo use: es la definición de la unidad y el front lo copia.
-- **El instante entra como parámetro en `fechas.ts`, nunca `new Date()` adentro.** Es lo único que hace probable el caso que importa: a las 22:30 del 31 de agosto en Córdoba, UTC ya está en septiembre, y tomar la fecha en UTC manda el gasto al mes que no es. Las rutas son las que llaman a `fechaCivil(new Date())`.
+- **El instante entra como parámetro en `dominio/fechas.ts` (y en `armarRitmo`), nunca `new Date()` adentro.** Es lo único que hace probable el caso que importa: a las 22:30 del 31 de agosto en Córdoba, UTC ya está en septiembre, y tomar la fecha en UTC manda el gasto al mes que no es. Las rutas son las que llaman a `fechaCivil(new Date())`.
 - **La cuenta por defecto y las categorías recientes de RF-F2 se derivan, no se guardan.** No hay columna `esPorDefecto`: una columna hay que acordarse de cambiarla y termina no coincidiendo con la cuenta que se usa. "La última usada" es `max(id)` y **no `max(date)`** — `transaction` no tiene `created_at`, y cargar un gasto con fecha vieja no debería cambiar lo que se ofrece.
 - **Con `foreign_keys = ON` no se deja fallar a la FK: se cuenta antes, dentro de la misma transacción.** Una FK que revienta sale como 500 genérico; lo que hay que devolver es el 409 con cuántos movimientos hay. Una cuenta con historia se desactiva (`active` existe justo para eso) y una categoría con historia se borra reasignando sus movimientos a otra **del mismo tipo**, que es lo que hace falta para fusionar dos duplicadas.
 - **`category.kind` es inmutable en el `PATCH`.** Darlo vuelta con movimientos cargados daría vuelta el signo de meses ya cerrados y el balance del mes pasado cambiaría solo.
 
 `totalesPorCategoria` es lo único que hace SQL del resumen: agrupa y suma. Los porcentajes, el balance y la unión de las categorías de dos meses los arma `resumen.ts`, porque ahí están los casos que fallan callados —dividir por cero cuando el mes anterior no tuvo esa categoría, un mes vacío devolviendo `NaN`—. Replicar el `GROUP BY` en JS, en cambio, obligaría a traer todas las filas del mes.
 
+**Tendencia y ritmo siguen el mismo reparto.** `totalesPorMes` agrupa por mes y tipo y `armarTendencia` completa con ceros los meses vacíos —un mes sin gastos es un dato, no un hueco que corra las barras—. `egresosPorDia` trae el neto de cada día y `armarRitmo` lo acumula y decide el corte: hoy en el mes en curso, el último día en uno cerrado. Las dos usan `montoNeto`, la misma regla de reintegros que `totalesPorCategoria`.
+
+**La búsqueda (`?q=` en `/movimientos`) filtra en JS**, con `busqueda.ts`: el `LIKE` de SQLite solo ignora mayúsculas en ASCII y no sabe de acentos, y "cafe" tiene que encontrar "Café". Busca en descripción, categoría y cuenta, exige todas las palabras y, sin mes, corta en 200. Sin `q` el listado se comporta como siempre, que es de lo que depende la CLI.
+
 Las agregaciones van con el **query builder** y no con el template `sql` crudo: `transaction` es palabra reservada de SQL y el builder la cita solo.
 
 `POST /api/finanzas/semilla` crea el set inicial y es idempotente. No va como `INSERT` en una migración —una migración es esquema, no se puede repetir ni deshacer— ni al arrancar el proceso, que recrearía lo que se borró a propósito.
 
-## Tareas (`src/tareas/`)
-
-El mismo reparto que notas y finanzas —`rutas.ts` valida y traduce a HTTP, `datos.ts` es todo lo que toca la base—, con una tercera pieza pura: **`agenda.ts` es la que se testea**.
-
-**Una sola entidad para tareas y eventos** (alcance §4): con `fecha` la tarea cae en el calendario, sin ella, en los pendientes. No hay tabla de eventos, ni recurrencia, ni subtareas, ni prioridades, ni hora (§5.3).
-
-Cuatro cosas que no son obvias y que se rompen si se tocan de memoria:
-
-- **La consulta de la agenda trae de más y el corte fino lo hace `armarAgenda`.** SQL pide las pendientes y todo lo completado desde ayer; recién en JS se decide qué es "completada hoy". No se puede cortar en SQL: `completed_at` es un instante en UTC y el día civil de Córdoba empieza tres horas más tarde, así que lo completado después de las 21 quedaría afuera y desaparecería de la pantalla en el acto — justo cuando hace falta poder revertirlo (RF-T2).
-- **"Vencida" es `fecha < hoy`, nunca `<=`.** Una tarea vence al terminar el día, no al empezar: la de hoy va en su propio montón.
-- **`completada` llega como booleano y el `completed_at` lo pone el servidor.** Si el instante lo mandara el cliente, el reloj del celular decidiría en qué día cae la tarea completada.
-- **El borrado es físico.** RNF-D3 nombra a las tareas junto a las notas, pero el modelo de §4 no le dio a `task` ninguna columna donde archivar: lo que una tarea tiene es `completed_at`, que es el estado que se revierte. Si alguna vez hace falta archivar, es una columna y una migración.
-
-`descripcion` y `fecha` aceptan `null` en el `PATCH` porque vaciarlas es una edición válida: `fecha: null` devuelve la tarea a los pendientes sin fecha, y mandar una fecha nueva es todo lo que hace falta para reprogramarla (RF-T5). Por eso se distingue `undefined` de `null`.
-
-## Vínculos (`src/vinculos/`)
-
-Es lo que la etapa 5 vino a construir: la tabla `link` deja de estar sin usar y los cuatro módulos pasan a ser una aplicación (alcance §1). El reparto es el de siempre —`rutas.ts` valida y traduce a HTTP, `datos.ts` toca la base— con una tercera pieza pura, `vinculos.ts`, que es la que se testea.
-
-**Un vínculo no tiene dirección.** `link` guarda un origen y un destino porque una tabla necesita dos columnas; para la UI la relación es una sola y se ve desde los dos lados (RF-X2). Todo el módulo existe para que eso sea cierto en la base y no una convención que se cumpla a veces.
-
-Cuatro cosas que no son obvias y que se rompen si se tocan de memoria:
-
-- **El par se guarda ordenado** (`ordenarPar`: por tipo y después por id) y de ahí sale el índice único `link_par_idx` que trajo la migración `0004`. Sin ese orden, vincular la nota 3 con la tarea 7 y después al revés serían dos filas distintas para SQLite y el índice no podría verlo, aunque en pantalla sea un solo vínculo.
-- **`link` no tiene foreign keys y no puede tenerlas**: apunta a tres tablas. Las consecuencias son dos y las dos están escritas en el código: que el otro extremo exista se verifica al crear, dentro de la transacción, y **los tres módulos llaman a `borrarVinculosDe` desde su propio borrado**. Sin eso quedan vínculos apuntando a un id que SQLite va a reusar, y el vínculo reaparece en otra entidad.
-- **Vincular lo ya vinculado devuelve `200` con el que existía, no un `409`.** Tocar dos veces el mismo resultado no es una falla que haya que contarle a nadie; el `onConflictDoNothing` contra el índice único es lo que evita la segunda fila.
-- **Lo que viaja del otro lado no es la entidad completa** sino `Vinculado`: lo justo para dibujar una fila y llegar a su pantalla. Un vínculo se lee de reojo, y traer el contenido de la nota o los joins del movimiento sería pagar tres detalles enteros por cada fila de una lista.
-
-`buscarCandidatos` es el buscador del selector y **no es el de RF-X1**: acá sí entran los movimientos, porque RF-N7 nombra a la transacción. Sin texto devuelve lo último de cada tipo, que es el caso común —vincular con lo que acabo de anotar—, y no una lista vacía.
-
-## Búsqueda global (`src/busqueda/`)
-
-RF-X1, sobre notas y tareas. Los movimientos no entran (alcance §5.6): un gasto no se busca por texto sino por mes, cuenta y categoría.
-
-**Las notas las busca FTS5 y las tareas, un filtro en JS.** No es inconsistencia: un segundo índice FTS5 con sus tres triggers es mucho esquema para unos títulos cortos de un solo usuario. Lo que sí hace falta es que las dos búsquedas se comporten igual, y en SQL eso no se puede — `like` no ignora acentos y el `lower()` de SQLite solo entiende ASCII, así que `LIKE '%cafe%'` no encuentra "Café". De ahí `coincidencias.ts`, que es puro y se testea.
-
-**Una `q` vacía devuelve las dos listas vacías**, no todo. Es lo contrario del listado de notas, donde "sin filtro" significa "todo": en un buscador global no hay una lista de entrada que mostrar.
-
 ## Export (`src/export/`)
 
-RF-X3 y el principio P5: los datos son míos y portables. Dos rutas `GET`, pensadas para pedirse **con un link y no con `fetch`** — la cookie la adjunta el navegador y la descarga la maneja él.
+RF-X3 y el principio P5: los datos son míos y portables. Una ruta `GET`, pensada para pedirse **con un link y no con `fetch`** — la cookie la adjunta el navegador y la descarga la maneja él.
 
-- `datos.ts` vuelca la base con los **nombres de la API**, no los de las columnas: que adentro se llame `due_date` es detalle de SQLite. Los montos siguen en centavos (RNF-D1): pasarlos a pesos metería un float en el único archivo que existe para no perder nada.
-- `markdown.ts` es puro. **El nombre de archivo lleva el id adelante** (`0007-mudanza.md`) porque dos notas pueden llamarse igual —o no tener título, que con autoguardado es el estado normal de una recién empezada— y dos nombres iguales en un ZIP son un archivo pisado.
-- `zip.ts` **arma el ZIP a mano, sin dependencia y sin comprimir**. Son tres estructuras de campos fijos —encabezado local, directorio central, fin del directorio— en cien líneas, y el formato no va a cambiar: es la pregunta 3 de stack.md §7 contestada. Sin comprimir no hace falta `deflate` ni zip64.
-- Las dos rutas exportan **también lo archivado**: un export parcial no sirve de backup, que es para lo que uno lo baja.
+`datos.ts` vuelca cuentas, categorías y movimientos con los **nombres de la API**, no los de las columnas. Los montos siguen en centavos (RNF-D1): pasarlos a pesos metería un float en el único archivo que existe para no perder nada. El archivo lleva `version: 2`; la 1 traía también notas, tags, tareas y vínculos.
 
 ## Fechas civiles (`src/dominio/fechas.ts`)
 
-`transaction.date` y `task.due_date` guardan el mismo formato —`YYYY-MM-DD`, una fecha civil y no un instante—, así que las funciones que las cortan por mes son una sola pieza y viven en `dominio/`, al lado de `colores.ts`. Entró con finanzas en la etapa 3 y subió acá al llegar tareas, que si no tendría que importar del módulo de al lado.
+`transaction.date` guarda una fecha civil —`YYYY-MM-DD`, no un instante—. Las funciones que la cortan por mes viven en `dominio/`, al lado de `colores.ts`: subieron ahí cuando tareas también las usaba, y quedaron después de su retiro.
 
 **El instante entra como parámetro, nunca `new Date()` adentro.** Las rutas son las que llaman a `fechaCivil(new Date())`. Es lo único que hace probable el caso que importa: a las 22:30 del 31 de agosto en Córdoba, UTC ya está en septiembre.
 
@@ -181,7 +132,7 @@ No hay `date-fns` en el backend (en el front sí) y no hace falta: `Intl` ya tra
 ## SQLite, Drizzle y datos
 
 - `src/db/index.ts` abre la conexión y exporta el singleton `db` (Drizzle) y el `sqlite` crudo. **Los cuatro pragmas se aplican ahí, antes de cualquier query** — `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`, `synchronous = NORMAL`. Sin `foreign_keys = ON` las FK del schema son decorativas y SQLite no avisa.
-- `src/db/schema.ts` tiene el modelo completo del alcance §4: las 8 tablas, `link` incluida — que se estrenó en la etapa 5.
+- `src/db/schema.ts` tiene el modelo de finanzas: `account`, `category` y `transaction`. Las otras cinco tablas (y `note_fts`) se borraron con la `0006`.
 - `src/db/migrar.ts` expone `migrarDb()`, que `src/index.ts` llama **antes del `listen()`**. No hay paso de migración en el deploy.
 - `drizzle/` son las migraciones generadas y **se commitean**. Biome las ignora a propósito: las escribe drizzle-kit y reformatearlas rompe el lint en cada `db:generate`.
 
@@ -189,19 +140,13 @@ El schema se cambia siempre en el `.ts` y después `pnpm db:generate`; nunca al 
 
 **Enums**: `account.type` y `category.kind` van como `text({ enum: [...] })`. Un `enum` de TS no compila acá (`erasableSyntaxOnly`) y además Drizzle no emite `CHECK`: la restricción es de tipos, no de la base.
 
-**FTS5** — `note_fts` vive en `drizzle/0002_notas_fts.sql`, escrita a mano con `drizzle-kit generate --custom`. La tabla virtual y sus triggers **no se declaran en el schema TS**: como el diff se hace contra ese schema, ninguna migración futura intenta corregirlos. Se consulta con el template `sql` de Drizzle.
-
-- Es una tabla de **contenido externo** (`content='note'`): guarda el índice invertido y va a buscar el texto a `note` en vez de duplicarlo. El precio es que la sincronización corre por cuenta nuestra, y de ahí los tres triggers. **El de borrado inserta una fila `'delete'` con los valores viejos**, que es la única forma de sacar algo del índice cuando la fila original ya no está.
-- El tokenizador lleva `remove_diacritics 2`: sin eso, buscar "cafe" no encuentra "café" y la búsqueda en español falla la mitad de las veces.
-- Si alguna vez el índice queda desfasado, `INSERT INTO note_fts(note_fts) VALUES('rebuild')` lo reconstruye desde `note`.
-
-**`link`** — la tabla de relación genérica (`source_type`, `source_id`, `target_type`, `target_id`) es polimórfica y sin foreign keys, con un índice por cada extremo porque los vínculos se leen en los dos sentidos, y desde la etapa 5 un **índice único sobre los cuatro campos**. Ese índice solo sirve porque el par se guarda ordenado: ver `src/vinculos/`.
+**Migraciones editadas a mano.** La `0002` (FTS5 de notas) se escribió con `drizzle-kit generate --custom`, y la `0006` se generó y después se editó: drizzle-kit no conocía `note_fts` ni sus triggers, y además había que ordenar los DROP (triggers y FTS primero, tablas hijas antes que padres). Las dos quedan en el historial porque `__drizzle_migrations` las tiene registradas: no se borran.
 
 **Convenciones de datos** (alcance §4):
 
 - Los montos son **enteros en centavos**. Nunca `float`.
 - Las fechas son texto ISO 8601, timezone fija `America/Argentina/Cordoba`.
-- Los borrados son físicos, salvo notas y tareas, que usan `archived` / soft delete.
+- Los borrados son físicos.
 
 ## El README es el contrato con `web/`
 

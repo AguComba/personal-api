@@ -45,7 +45,7 @@ sin autenticación al que se pueda caer por accidente.
 ## Base de datos
 
 SQLite en un único archivo, cuya ruta sale de `DATABASE_PATH` (por defecto
-`./data/personal.sqlite`, gitignoreado). El schema completo del modelo vive en
+`./data/personal.sqlite`, gitignoreado). El schema del modelo vive en
 `src/db/schema.ts` y las migraciones generadas, en `drizzle/` — **se commitean**.
 
 Las migraciones pendientes se aplican solas al arrancar el proceso: un deploy no
@@ -86,12 +86,6 @@ ruta inexistente sin sesión también (a propósito: no deja enumerar rutas).
 | `POST` | `/api/auth/login` | pública | Inicia sesión y setea la cookie |
 | `POST` | `/api/auth/logout` | pública | Borra la cookie |
 | `GET` | `/api/auth/sesion` | pública | Si la cookie actual sigue valiendo |
-| `GET` | `/api/notas` | cookie | Listado, con filtro por tag y búsqueda full-text |
-| `POST` | `/api/notas` | cookie | Crea una nota |
-| `GET` | `/api/notas/:id` | cookie | Una nota con su contenido y sus tags |
-| `PATCH` | `/api/notas/:id` | cookie | Edita **parcialmente**: lo que no viene, no se toca |
-| `DELETE` | `/api/notas/:id` | cookie | Borra una nota |
-| `GET` | `/api/tags` | cookie | Los tags en uso, para el filtro |
 | `GET` | `/api/finanzas/rapido` | cookie | Todo lo que necesita la carga rápida, en una petición |
 | `POST` | `/api/finanzas/semilla` | cookie | Crea el set inicial de cuentas y categorías |
 | `GET` | `/api/finanzas/cuentas` | cookie | Las cuentas, con cuántos movimientos tiene cada una |
@@ -102,26 +96,16 @@ ruta inexistente sin sesión también (a propósito: no deja enumerar rutas).
 | `POST` | `/api/finanzas/categorias` | cookie | Crea una categoría |
 | `PATCH` | `/api/finanzas/categorias/:id` | cookie | Edita nombre y color. **El tipo no se toca** |
 | `DELETE` | `/api/finanzas/categorias/:id` | cookie | Borra una categoría, reasignando sus movimientos si hace falta |
-| `GET` | `/api/finanzas/movimientos` | cookie | El mes, filtrable por cuenta y categoría |
+| `GET` | `/api/finanzas/movimientos` | cookie | El mes, filtrable por cuenta, categoría y texto |
 | `POST` | `/api/finanzas/movimientos` | cookie | Registra un movimiento |
 | `GET` | `/api/finanzas/movimientos/:id` | cookie | Un movimiento |
 | `PATCH` | `/api/finanzas/movimientos/:id` | cookie | Edita **parcialmente** |
 | `DELETE` | `/api/finanzas/movimientos/:id` | cookie | Borra un movimiento |
 | `GET` | `/api/finanzas/resumen` | cookie | Totales del mes y desglose por categoría |
 | `GET` | `/api/finanzas/comparativa` | cookie | El mes contra el anterior, por categoría |
-| `GET` | `/api/tareas/agenda` | cookie | Los pendientes agrupados: vencidas, hoy, próximas y sin fecha |
-| `GET` | `/api/tareas` | cookie | Las tareas de un mes, para el calendario |
-| `POST` | `/api/tareas` | cookie | Crea una tarea |
-| `GET` | `/api/tareas/:id` | cookie | Una tarea |
-| `PATCH` | `/api/tareas/:id` | cookie | Edita **parcialmente** (incluye completar y revertir) |
-| `DELETE` | `/api/tareas/:id` | cookie | Borra una tarea |
-| `GET` | `/api/vinculos` | cookie | Los vínculos de una entidad, vistos desde ella |
-| `GET` | `/api/vinculos/candidatos` | cookie | Lo que se puede elegir para vincular |
-| `POST` | `/api/vinculos` | cookie | Vincula dos entidades |
-| `DELETE` | `/api/vinculos/:id` | cookie | Borra un vínculo |
-| `GET` | `/api/busqueda` | cookie | Búsqueda global sobre notas y tareas |
-| `GET` | `/api/export/json` | cookie | La base entera, como descarga |
-| `GET` | `/api/export/notas.zip` | cookie | Las notas como archivos `.md`, en un ZIP |
+| `GET` | `/api/finanzas/tendencia` | cookie | Ingresos, egresos y balance de los últimos meses |
+| `GET` | `/api/finanzas/ritmo` | cookie | El egreso acumulado día a día, contra el mes anterior |
+| `GET` | `/api/export/json` | cookie | Las finanzas enteras, como descarga |
 
 `GET /api/health` responde `200` con `{ status: 'ok', uptime, db: 'ok' }`. Si el
 proceso vive pero la base no responde, devuelve **`503`** con
@@ -147,118 +131,6 @@ const loginSchema = z.object({
 `GET /api/auth/sesion` → `200 { autenticado: boolean }`. Es pública a propósito: el
 front la llama al arrancar para decidir si muestra el login, y "todavía no me logueé"
 no es un error.
-
-### Notas (RF-N1 a N6)
-
-Los payloads van **en español**, como el resto de la API (`autenticado`, `reintentarEn`):
-los nombres en inglés son de las columnas de SQLite y no salen de `src/db/`.
-
-Una nota completa, que es lo que devuelven `POST`, `GET /:id` y `PATCH` — copiar a
-mano en `web/`:
-
-```ts
-const tagSchema = z.object({
-  id: z.number(),
-  nombre: z.string(),
-  color: colorSchema, // los 8 slugs de src/dominio/colores.ts
-})
-
-const notaSchema = z.object({
-  id: z.number(),
-  titulo: z.string(),
-  contenido: z.string(),
-  creadaEn: z.iso.datetime(),
-  modificadaEn: z.iso.datetime(),
-  archivada: z.boolean(),
-  tags: z.array(tagSchema),
-})
-```
-
-En el listado la nota viene sin `contenido` ni `creadaEn`, y con un `extracto` en su
-lugar:
-
-```ts
-const notaEnListaSchema = z.object({
-  id: z.number(),
-  titulo: z.string(),
-  extracto: z.string(),
-  modificadaEn: z.iso.datetime(),
-  archivada: z.boolean(),
-  tags: z.array(tagSchema),
-})
-```
-
-`GET /api/notas` → `200` con un array de `notaEnLista`. Tres parámetros, todos
-opcionales:
-
-| Param | Qué hace |
-|---|---|
-| `q` | Búsqueda full-text sobre título y contenido (FTS5). Ordena por relevancia y el `extracto` pasa a ser el fragmento donde apareció el término |
-| `tag` | Deja solo las notas que tengan ese tag, por nombre exacto |
-| `archivadas` | `true` para ver **solo** las archivadas. Por defecto, solo las no archivadas |
-
-- **Sin `q` el orden es por fecha de modificación descendente** (RF-N4); con `q`, por
-  relevancia.
-- **`q` busca también en las archivadas** e ignora el parámetro `archivadas`: archivar
-  saca del listado, no del alcance de la búsqueda (RF-N6). Cada resultado dice si lo
-  está en `archivada`.
-- Una `q` de la que no queda ningún término buscable (vacía, o solo símbolos) se trata
-  como si no hubiera búsqueda.
-
-`POST /api/notas` — todos los campos tienen default, así que `{}` crea una nota vacía:
-
-```ts
-const notaNuevaSchema = z.object({
-  titulo: z.string().trim().max(200).default(''),
-  contenido: z.string().max(100_000).default(''),
-  tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
-})
-```
-
-`PATCH /api/notas/:id` — **los cuatro son opcionales y lo que no viene no se toca**. Es
-lo que deja que el autoguardado mande solo `contenido` sin pisar los tags:
-
-```ts
-const cambiosSchema = z.object({
-  titulo: z.string().trim().max(200).optional(),
-  contenido: z.string().max(100_000).optional(),
-  archivada: z.boolean().optional(),
-  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
-})
-```
-
-| Código | Cuerpo |
-|---|---|
-| `200` | La nota completa (`GET /:id`, `PATCH`) o el array del listado |
-| `201` | La nota completa recién creada (`POST`) |
-| `204` | Sin cuerpo (`DELETE`) |
-| `400` | `{ error: 'Filtros inválidos' \| 'Nota inválida' \| 'Cambios inválidos' \| 'Id inválido' }` |
-| `404` | `{ error: 'No encontrada' }` |
-
-**El título puede quedar vacío a propósito.** Con autoguardado, una nota recién
-empezada todavía no tiene uno, y rechazarla haría perder lo que se está escribiendo:
-el "Sin título" es cosa del front.
-
-**Los tags se mandan como nombres, no como ids** (RF-N3): se crean al vuelo los que no
-existan. El backend los normaliza a minúscula y sin espacios en los extremos, para que
-"Trabajo" y "trabajo" no terminen siendo dos tags con dos colores, y **el color no se
-elige** — se deriva del nombre con un hash estable (`src/dominio/colores.ts`), así el
-mismo tag cae siempre en el mismo color. Mandar `tags` **reemplaza** la lista entera.
-
-Un tag que se queda sin ninguna nota se borra solo: no hay ABM de tags porque no hay
-nada que administrar.
-
-`GET /api/tags` → `200` con los tags **en uso**, ordenados por nombre:
-
-```ts
-const tagEnUsoSchema = tagSchema.extend({ notas: z.number() })
-```
-
-> **La búsqueda es FTS5**, con `remove_diacritics 2`: buscar `cafe` encuentra `café`.
-> El último término se busca por prefijo, así aparecen resultados mientras se escribe.
-> Lo que el usuario escribe **nunca llega crudo al `MATCH`** — `src/notas/consultas-fts.ts`
-> lo parte por todo lo que no sea letra o número, porque un `:` o unas comillas sueltas
-> hacen que SQLite falle en vez de no encontrar nada.
 
 ### Finanzas (RF-F1 a F7)
 
@@ -383,8 +255,7 @@ const cambiosCategoriaSchema = z.object({
 vuelta el signo de meses ya cerrados y el balance de marzo cambiaría solo. Si el tipo
 está mal y todavía no tiene movimientos, la categoría se borra y se crea de nuevo.
 
-**El color de una categoría sí se elige**, a diferencia del de un tag: hay ABM. Si no se
-manda, se deriva del nombre con el mismo hash estable de `src/dominio/colores.ts`, así el
+**El color de una categoría se elige** en el ABM. Si no se manda, se deriva del nombre con el mismo hash estable de `src/dominio/colores.ts`, así el
 camino común no tiene ninguna decisión que tomar.
 
 Los borrados son físicos (RNF-D3), pero los movimientos apuntan a cuenta y categoría con
@@ -408,13 +279,17 @@ signo de todos, que es el mismo motivo por el que el tipo es inmutable.
 
 #### Movimientos (RF-F1, RF-F4, RF-F6)
 
-`GET /api/finanzas/movimientos` → `200`. Tres parámetros, todos opcionales:
+`GET /api/finanzas/movimientos` → `200`. Cuatro parámetros, todos opcionales:
 
 | Param | Qué hace |
 |---|---|
-| `mes` | `YYYY-MM`. Por defecto, el mes en curso en Córdoba |
+| `mes` | `YYYY-MM`. Por defecto, el mes en curso en Córdoba. **Con `q` y sin `mes`, todo el historial** |
 | `cuenta` | Id de cuenta |
 | `categoria` | Id de categoría |
+| `q` | Texto, hasta 100 caracteres. Busca en la descripción, la categoría y la cuenta, sin distinguir mayúsculas ni acentos, y exige **todas** las palabras |
+
+Una búsqueda sin `mes` devuelve como mucho **200** movimientos. Sin `q`, el comportamiento
+es el de siempre: el mes en curso por defecto (la CLI cuenta con eso).
 
 Ordenados por fecha descendente y, dentro del mismo día, por id descendente: lo último
 cargado arriba, que es donde se lo busca.
@@ -500,291 +375,79 @@ const comparativaSchema = z.object({
   el porcentaje de aumento sobre nada. También cuando quedó negativo por un reintegro.
 - Un mes sin movimientos devuelve todo en 0 y la lista vacía. Nunca `NaN`.
 
+#### Tendencia y ritmo
+
+`GET /api/finanzas/tendencia?hasta=YYYY-MM&meses=6` → `200`. `hasta` es el mes en curso
+por defecto y `meses` va de 2 a 12 (6 por defecto). Un renglón por mes, del más viejo al
+más nuevo, **también los meses sin movimientos**, en 0:
+
+```ts
+const tendenciaSchema = z.array(
+  z.object({
+    mes: z.string(), // YYYY-MM
+    ingresos: z.number(),
+    egresos: z.number(), // neto de reintegros
+    balance: z.number(), // ingresos - egresos
+  }),
+)
+```
+
+`GET /api/finanzas/ritmo?mes=YYYY-MM` → `200`. El egreso neto **acumulado** día a día
+del mes y del anterior, para comparar "a la misma altura":
+
+```ts
+const ritmoSchema = z.object({
+  mes: z.string(),
+  mesAnterior: z.string(),
+  corte: z.number(), // último día que ya pasó: hoy en el mes en curso, el último en uno cerrado, 0 en uno futuro
+  dias: z.array(
+    z.object({
+      dia: z.number(), // 1 a 31: el largo del más largo de los dos meses
+      actual: z.number().nullable(), // null después del corte o si el mes no tiene ese día
+      anterior: z.number().nullable(), // null si el mes anterior no tiene ese día
+    }),
+  ),
+  actual: z.number(), // acumulado al corte
+  anteriorAlMismoDia: z.number(), // el anterior al mismo día (o a su último, si es más corto)
+  anteriorTotal: z.number(), // el mes anterior completo
+})
+```
+
 #### Códigos
 
 | Código | Cuerpo |
 |---|---|
-| `200` | La entidad (`GET /:id`, `PATCH`), el array del listado, o el resumen |
+| `200` | La entidad (`GET /:id`, `PATCH`), el array del listado, el resumen, la tendencia o el ritmo |
 | `201` | La entidad recién creada (`POST`); `{ cuentas, categorias }` en la semilla |
 | `204` | Sin cuerpo (`DELETE`) |
 | `400` | `{ error: 'Id inválido' \| 'Filtros inválidos' \| 'Cambios inválidos' \| 'Cuenta inválida' \| 'Categoría inválida' \| 'Movimiento inválido' \| 'La cuenta o la categoría no existe' \| 'La categoría destino no sirve' \| 'Un reintegro va en una categoría de egreso' }` |
 | `404` | `{ error: 'No encontrada' }` (cuenta, categoría) / `{ error: 'No encontrado' }` (movimiento) |
 | `409` | `{ error, movimientos }` en los borrados con historia; `{ error: 'Ya hay cuentas o categorías' }` en la semilla |
 
-### Tareas (RF-T1 a T5)
-
-**Una sola entidad para tareas y eventos** (alcance §4): con `fecha` la tarea aparece en
-el calendario, sin ella, en la lista de pendientes. No hay tabla de eventos ni un campo
-que los distinga, y **no hay recurrencia, subtareas, prioridades ni hora** (alcance §5.3).
-
-Una tarea completa, que es lo que devuelven todas las rutas — copiar a mano en `web/`:
-
-```ts
-const tareaSchema = z.object({
-  id: z.number(),
-  titulo: z.string(),
-  descripcion: z.string().nullable(),
-  fecha: z.iso.date().nullable(), // civil YYYY-MM-DD, no un instante
-  completadaEn: z.iso.datetime().nullable(),
-  creadaEn: z.iso.datetime(),
-})
-```
-
-**El título es lo único obligatorio.** RF-T1 pide poder anotar un pendiente sin definir
-nada más: la descripción y la fecha llegan después, o nunca.
-
-#### Agenda (RF-T3)
-
-`GET /api/tareas/agenda` → `200`. Sin parámetros: el día lo pone el servidor, en
-Córdoba.
-
-```ts
-const agendaSchema = z.object({
-  hoy: z.iso.date(),
-  vencidas: z.array(tareaSchema), // fecha < hoy, de la más vieja a la más nueva
-  deHoy: z.array(tareaSchema), // fecha = hoy
-  proximas: z.array(tareaSchema), // fecha > hoy, por fecha
-  sinFecha: z.array(tareaSchema), // lo último anotado arriba
-  completadas: z.array(tareaSchema), // las completadas hoy, la última arriba
-})
-```
-
-Los cinco montones son **excluyentes** y una tarea completada sale de los otros cuatro,
-aunque siga vencida.
-
-> **`completadas` son las de hoy, no las de siempre.** Está para que revertir (RF-T2) sea
-> alcanzable después de un toque equivocado; el historial completo se ve en el
-> calendario, que es donde cada tarea está en su día. El corte es por **día civil de
-> Córdoba**: completar algo a las 22:30 del 31 de agosto deja un `completadaEn` que en
-> UTC ya dice 1 de septiembre, y cortando por el texto la tarea desaparecería en el acto.
-
-#### Calendario (RF-T4)
-
-`GET /api/tareas` → `200` con un array de `tarea`, ordenado por fecha y después por id.
-
-| Parámetro | Qué hace |
-|---|---|
-| `mes` | `YYYY-MM`. Por defecto, el mes en curso en Córdoba |
-
-Van las completadas también —el calendario es la única vista donde queda la historia— y
-el front las distingue por `completadaEn`. **Las que no tienen fecha no aparecen**: no
-están en ningún día, y se ven en la agenda.
-
-#### Alta, edición y borrado (RF-T1, RF-T2, RF-T5)
-
-```ts
-// POST /api/tareas
-const tareaNuevaSchema = z.object({
-  titulo: z.string().trim().min(1).max(200),
-  descripcion: z.string().trim().max(2_000).nullish(),
-  fecha: z.iso.date().nullish(),
-})
-
-// PATCH /api/tareas/:id — parcial: lo que no viene, no se toca
-const cambiosSchema = z.object({
-  titulo: z.string().trim().min(1).max(200).optional(),
-  descripcion: z.string().trim().max(2_000).nullable().optional(),
-  fecha: z.iso.date().nullable().optional(),
-  completada: z.boolean().optional(),
-})
-```
-
-**`descripcion` y `fecha` aceptan `null` porque vaciarlas es una edición válida**: mandar
-`fecha: null` devuelve la tarea a los pendientes sin fecha, y mandar una fecha nueva es
-todo lo que hace falta para reprogramarla (RF-T5). Por eso se distingue `undefined` —no
-vino— de `null` —vino vacío—.
-
-**Completar es `completada: true`, un booleano, y no un instante.** El `completadaEn` lo
-pone el servidor: si lo mandara el cliente, el reloj del celular decidiría en qué día
-cae la tarea completada y con eso se rompe el corte de la agenda. Revertir (RF-T2) es
-`completada: false`.
-
-**El borrado es físico**, a diferencia del de una nota. RNF-D3 nombra a las tareas junto
-a las notas, pero el modelo de §4 no le dio a `task` ninguna columna donde archivar: lo
-que una tarea tiene es `completadaEn`, que es el estado que se revierte. Una tarea
-borrada es una que no había que hacer.
-
-#### Códigos
-
-| Código | Cuerpo |
-|---|---|
-| `200` | La tarea (`GET /:id`, `PATCH`), el array del mes o la agenda |
-| `201` | La tarea recién creada (`POST`) |
-| `204` | Sin cuerpo (`DELETE`) |
-| `400` | `{ error: 'Filtros inválidos' \| 'Tarea inválida' \| 'Cambios inválidos' \| 'Id inválido' }` |
-| `404` | `{ error: 'No encontrada' }` |
-
-> La cookie es `HttpOnly` y `SameSite=Lax`: el front no la lee ni la manda a mano, la
-> adjunta el navegador. En producción nginx sirve el SPA y proxea `/api` a este
-> proceso, así que es same-origin y funciona sin CORS. **En desarrollo el front tiene
-> que proxyear `/api` desde el dev server de Vite** para seguir siendo same-origin; si
-> en cambio pega directo a `localhost:3000`, es cross-origin y la cookie no viaja.
-
-### Vínculos (RF-N7, RF-T6, RF-X2)
-
-`link` es la tabla que hace que los cuatro módulos sean una aplicación y no cuatro:
-relaciona **cualquier entidad con cualquier otra** sin tocar el esquema. Se estrena
-en la etapa 5.
-
-Tres cosas mandan sobre todo lo demás en este módulo:
-
-- **Un vínculo no tiene dirección.** La tabla guarda un origen y un destino porque
-  necesita dos columnas, pero la relación es una sola y se ve desde los dos lados. El
-  par se guarda **ordenado** (por tipo y después por id), así vincular desde un lado y
-  después desde el otro no deja dos filas: el índice único `link_par_idx` lo frena.
-- **`link` no tiene foreign keys** y no puede tenerlas: apunta a tres tablas. Que el
-  otro extremo exista lo verifica el backend al crear el vínculo, y al borrar una nota,
-  una tarea o un movimiento **sus vínculos se borran en la misma transacción**. Sin eso
-  quedarían apuntando a un id que SQLite va a reusar.
-- **Lo que viaja del otro lado no es la entidad completa**, sino lo justo para dibujar
-  una fila y llegar a su pantalla. Un vínculo se lee de reojo; traer el contenido de la
-  nota o los joins del movimiento sería pagar tres detalles enteros por cada fila.
-
-```ts
-const tipoEntidadSchema = z.enum(['nota', 'tarea', 'movimiento'])
-
-const referenciaSchema = z.object({ tipo: tipoEntidadSchema, id: z.int().positive() })
-
-// La entidad del otro lado, según qué es. El front la distingue por `tipo`.
-const vinculadoSchema = z.discriminatedUnion('tipo', [
-  z.object({
-    tipo: z.literal('nota'),
-    id: z.number(),
-    titulo: z.string(),
-    archivada: z.boolean(),
-  }),
-  z.object({
-    tipo: z.literal('tarea'),
-    id: z.number(),
-    titulo: z.string(),
-    fecha: z.iso.date().nullable(),
-    completadaEn: z.iso.datetime().nullable(),
-  }),
-  z.object({
-    tipo: z.literal('movimiento'),
-    id: z.number(),
-    monto: z.number(), // centavos, positivo
-    fecha: z.iso.date(),
-    descripcion: z.string().nullable(),
-    reintegro: z.boolean(),
-    categoria: z.object({
-      nombre: z.string(),
-      tipo: tipoCategoriaSchema,
-      color: colorSchema,
-    }),
-  }),
-])
-
-// `id` es el del vínculo, que es lo que hace falta para borrarlo.
-const vinculoSchema = z.object({ id: z.number(), entidad: vinculadoSchema })
-```
-
-`GET /api/vinculos?tipo=&id=` → `200` con un array de `vinculo`, **el último vinculado
-arriba**. Los dos parámetros son obligatorios. Los tres tipos vienen mezclados y no
-agrupados: lo que distingue a cada fila es su ícono (`sistema-de-diseno.md` §4).
-
-Un vínculo cuya otra punta ya no existe no aparece. No debería llegar a existir —los
-tres módulos limpian al borrar—, pero sin FK que lo garantice, leer es donde se nota.
-
-`GET /api/vinculos/candidatos?q=` → `200` con un array de `vinculado` (sin el `id` del
-vínculo: todavía no hay vínculo). Es el buscador del selector, y **no es el de RF-X1**:
-acá sí entran los movimientos, porque RF-N7 nombra a la transacción como uno de los tres
-destinos posibles.
-
-- **Sin `q` devuelve lo último de cada tipo** —hasta 5 y 5 y 5—, no una lista vacía: el
-  caso común es vincular la nota que estoy escribiendo con la tarea que acabo de anotar
-  o el gasto que acabo de cargar.
-- Las notas las busca FTS5; las tareas y los movimientos, un filtro en JS que ignora
-  acentos (`src/busqueda/coincidencias.ts`). En SQL no se puede: `like` no ignora
-  acentos y el `lower()` de SQLite solo entiende ASCII.
-- Excluir la entidad desde la que se está vinculando y las ya vinculadas es cosa del
-  front, que ya tiene las dos listas.
-
-`POST /api/vinculos` — los dos extremos, en el orden en que los ve la pantalla que lo
-pide:
-
-```ts
-const vinculoNuevoSchema = z.object({
-  origen: referenciaSchema,
-  destino: referenciaSchema,
-})
-```
-
-Devuelve el vínculo **visto desde `origen`**, es decir con `destino` del otro lado, que
-es lo que la pantalla tiene que agregar a su lista.
-
-| Código | Cuándo |
-|---|---|
-| `201` | El vínculo se creó |
-| `200` | Ya existía, y devuelve ese. **Vincular dos veces lo mismo no es un error**: para el usuario tocar dos veces el mismo resultado no es una falla que haya que contarle |
-| `400` | `{ error: 'Vínculo inválido' \| 'No se puede vincular algo consigo mismo' \| 'La entidad no existe' \| 'Filtros inválidos' \| 'Id inválido' }` |
-| `204` | Sin cuerpo (`DELETE`) |
-| `404` | `{ error: 'No encontrado' }` (`DELETE` de un vínculo que ya no está) |
-
-### Búsqueda global (RF-X1)
-
-`GET /api/busqueda?q=` → `200`. **Notas y tareas, no movimientos** (alcance §5.6): un
-gasto no se busca por texto sino por mes, cuenta y categoría, que es lo que hace el
-listado de finanzas.
-
-```ts
-const resultadosSchema = z.object({
-  q: z.string(),
-  notas: z.array(notaEnListaSchema), // con el extracto de FTS5
-  tareas: z.array(tareaSchema),
-})
-```
-
-- Las notas salen del mismo índice FTS5 de RF-N5, con el mismo extracto resaltado, y
-  **alcanzan a las archivadas** (RF-N6). Las tareas se filtran en JS ignorando acentos.
-- Las tareas vienen con **lo pendiente antes que lo hecho** y, dentro de cada montón, lo
-  que vence primero. Las notas, por relevancia.
-- Tope de 20 por tipo.
-- **Una `q` vacía devuelve las dos listas vacías**, no todo: es lo contrario del listado
-  de notas, donde "sin filtro" significa "todo". Acá no hay nada que mostrar de entrada.
-
 ### Export (RF-X3)
 
-Las dos rutas son `GET` y **se piden con un link, no con `fetch`**: la cookie la adjunta
-el navegador y la descarga la maneja él. Un `fetch` obligaría a armar un Blob y un
+La ruta es `GET` y **se pide con un link, no con `fetch`**: la cookie la adjunta el
+navegador y la descarga la maneja él. Un `fetch` obligaría a armar un Blob y un
 `<a download>` sintético para terminar en el mismo lugar.
 
 `GET /api/export/json` → `200`, `application/json`, con
-`Content-Disposition: attachment; filename="personal-YYYY-MM-DD.json"` (la fecha, en
-Córdoba). Es la base entera: las ocho tablas con los nombres de la API —no los de las
-columnas— y las relaciones por id. Sale indentado a propósito: existe para poder leerlo
-y versionarlo en otro lado.
+`Content-Disposition: attachment; filename="finanzas-YYYY-MM-DD.json"` (la fecha, en
+Córdoba). Son las tres tablas con los nombres de la API —no los de las columnas— y las
+relaciones por id. Sale indentado a propósito: existe para poder leerlo y versionarlo en
+otro lado.
 
 ```ts
 {
-  version: 1,
-  generadoEn: '2026-08-31T18:00:00.000Z',
-  notas: [{ id, titulo, contenido, creadaEn, modificadaEn, archivada, tags: ['casa'] }],
-  tags: [{ id, nombre, color }],
-  tareas: [{ id, titulo, descripcion, fecha, completadaEn, creadaEn }],
+  version: 2, // la 1 traía también notas, tags, tareas y vínculos (retirados en la etapa 6)
+  generadoEn: '2026-12-11T18:00:00.000Z',
   cuentas: [{ id, nombre, tipo, activa }],
   categorias: [{ id, nombre, tipo, color }],
   movimientos: [{ id, monto, fecha, descripcion, reintegro, cuentaId, categoriaId }],
-  vinculos: [{ id, origen: { tipo, id }, destino: { tipo, id }, creadoEn }],
 }
 ```
 
 Los montos van en **centavos**, como en la base: convertirlos a pesos metería un float
 en el único archivo que existe para no perder nada (RNF-D1).
-
-`GET /api/export/notas.zip` → `200`, `application/zip`, con
-`filename="notas-YYYY-MM-DD.zip"`. Un `.md` por nota, con frontmatter YAML y el Markdown
-tal como está guardado. **Van también las archivadas**: un export parcial no sirve de
-backup, que es para lo que uno lo baja.
-
-El nombre de archivo lleva el id adelante (`0007-mudanza.md`) y no es decorativo: dos
-notas pueden llamarse igual —o no tener título, que con autoguardado es el estado normal
-de una nota recién empezada— y dos archivos con el mismo nombre en un ZIP es un archivo
-pisado.
-
-> **El ZIP se arma a mano** (`src/export/zip.ts`), sin dependencia y sin comprimir: son
-> tres estructuras de campos fijos, entran en cien líneas y el formato no va a cambiar
-> (stack.md §7, pregunta 3).
 
 ## Docker
 

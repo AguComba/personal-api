@@ -13,15 +13,19 @@ import {
   crearCuenta,
   crearMovimiento,
   datosDeCargaRapida,
+  egresosPorDia,
   listarCategorias,
   listarCuentas,
   listarMovimientos,
   obtenerMovimiento,
   sembrar,
   totalesPorCategoria,
+  totalesPorMes,
 } from './datos.ts'
 import { montoSchema } from './dinero.ts'
 import { compararMeses, construirResumen } from './resumen.ts'
+import { armarRitmo } from './ritmo.ts'
+import { armarTendencia, mesesHasta } from './tendencia.ts'
 
 // El front copia estos esquemas a mano (el README es el contrato).
 
@@ -90,11 +94,16 @@ const filtrosMovimientosSchema = z.object({
   mes: mesSchema.optional(),
   cuenta: idSchema.optional(),
   categoria: idSchema.optional(),
+  q: z.string().trim().max(100).optional(),
 })
 
 const filtrosCuentasSchema = z.object({ incluirInactivas: z.stringbool().default(false) })
 const filtrosCategoriasSchema = z.object({ tipo: tipoCategoriaSchema.optional() })
 const filtroMesSchema = z.object({ mes: mesSchema.optional() })
+const filtroTendenciaSchema = z.object({
+  hasta: mesSchema.optional(),
+  meses: z.coerce.number().int().min(2).max(12).default(6),
+})
 const borradoCategoriaSchema = z.object({ reasignarA: idSchema.optional() })
 
 export const rutasFinanzas = Router()
@@ -268,9 +277,19 @@ rutasFinanzas.get('/movimientos', (req, res) => {
     return
   }
 
-  const { mes, cuenta, categoria } = filtros.data
+  const { mes, cuenta, categoria, q } = filtros.data
 
-  res.json(listarMovimientos({ mes: mes ?? mesActual(new Date()), cuenta, categoria }))
+  // Sin `q`, el mes por defecto es el actual, como siempre (la CLI cuenta con
+  // eso). Con `q` y sin mes, se busca en todo el historial.
+  const buscando = Boolean(q)
+  res.json(
+    listarMovimientos({
+      mes: mes ?? (buscando ? undefined : mesActual(new Date())),
+      cuenta,
+      categoria,
+      q: q || undefined,
+    }),
+  )
 })
 
 rutasFinanzas.post('/movimientos', (req, res) => {
@@ -386,4 +405,32 @@ rutasFinanzas.get('/comparativa', (req, res) => {
   const anterior = mesAnterior(mes)
 
   res.json(compararMeses(mes, anterior, totalesPorCategoria(mes), totalesPorCategoria(anterior)))
+})
+
+// ─── Tendencia y ritmo ──────────────────────────────────────────────────────
+
+rutasFinanzas.get('/tendencia', (req, res) => {
+  const filtro = filtroTendenciaSchema.safeParse(req.query)
+  if (!filtro.success) {
+    res.status(400).json({ error: 'Filtros inválidos' })
+    return
+  }
+
+  const meses = mesesHasta(filtro.data.hasta ?? mesActual(new Date()), filtro.data.meses)
+
+  res.json(armarTendencia(meses, totalesPorMes(meses[0], meses[meses.length - 1])))
+})
+
+rutasFinanzas.get('/ritmo', (req, res) => {
+  const filtro = filtroMesSchema.safeParse(req.query)
+  if (!filtro.success) {
+    res.status(400).json({ error: 'Filtros inválidos' })
+    return
+  }
+
+  const hoy = fechaCivil(new Date())
+  const mes = filtro.data.mes ?? mesActual(new Date())
+  const anterior = mesAnterior(mes)
+
+  res.json(armarRitmo(mes, anterior, hoy, egresosPorDia(mes), egresosPorDia(anterior)))
 })
