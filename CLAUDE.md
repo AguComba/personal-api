@@ -18,11 +18,11 @@ Vive en `../documentacion/` (fuera de este repo). **`stack.md` es la fuente de v
 | `plan-de-implementacion.md` | En qué etapa estamos y qué bloquea qué |
 | `historias-de-usuario.md` | Las HU, una por requerimiento funcional |
 
-Estado actual: **etapa 6** (retiro y rediseño). Quedan `GET /api/health`, las tres de `/api/auth`, las diecinueve de `/api/finanzas` —con `tendencia` y `ritmo`, que llegaron para el tablero— y `GET /api/export/json`. Notas, tags, tareas, vínculos y la búsqueda global se borraron, y la migración `0006_retirar_modulos` hace el DROP de sus tablas.
+Estado actual: **etapa 6** (retiro y rediseño). Quedan `GET /api/health`, las tres de `/api/auth`, las veinte de `/api/finanzas` —con `tendencia` y `ritmo`, que llegaron para el tablero, y `ahorros`, que llegó con los fondos en dólares (RF-F11)— y `GET /api/export/json`. Notas, tags, tareas, vínculos y la búsqueda global se borraron, y la migración `0006_retirar_modulos` hace el DROP de sus tablas.
 
 La home del front (el tablero) **no tiene endpoint propio**: se arma con `rapido`, `resumen`, `ritmo` y `movimientos`, que ya existían o son reusables. Un `/api/home` devolvería lo mismo y habría que acordarse de invalidarlo.
 
-**La CLI de `../cli/` consume `/api/finanzas` por HTTP**: `resumen`, `comparativa`, `movimientos` (sin `q`, con el mes en curso por defecto), `cuentas` y `categorias`. Cambiar la forma de esas respuestas rompe la CLI y la skill `finanzas`.
+**La CLI de `../cli/` consume `/api/finanzas` por HTTP**: `resumen`, `comparativa`, `movimientos` (sin `q`, con el mes en curso por defecto), `ahorros`, `cuentas` y `categorias`. Cambiar la forma de esas respuestas rompe la CLI y la skill `finanzas`.
 
 ## Comandos
 

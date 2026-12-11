@@ -132,7 +132,7 @@ const loginSchema = z.object({
 front la llama al arrancar para decidir si muestra el login, y "todavía no me logueé"
 no es un error.
 
-### Finanzas (RF-F1 a F7)
+### Finanzas (RF-F1 a F11)
 
 Dos convenciones mandan sobre todo lo demás en este módulo:
 
@@ -145,6 +145,13 @@ Dos convenciones mandan sobre todo lo demás en este módulo:
   ingreso**: el karting que pagué entero y me devolvieron en parte cuesta lo que puse.
   Solo vale con categorías de egreso; con una de ingreso, `400`. El front dibuja el signo
   con los dos datos: egreso sin reintegro, `-`; todo lo demás, `+`.
+- **Un movimiento de ahorro va en una categoría de tipo `ahorro` (un fondo) y lleva
+  `dolares`**, en centavos de dólar, además de `monto`, que son los pesos que dejaron de
+  estar disponibles al comprarlos. Con `reintegro: true` es un **retiro**: los dólares
+  salen del fondo y los pesos vuelven. El ahorro **no es un egreso**: no entra en
+  `egresos`, en el ritmo ni en el balance; lo descuenta `disponible`. `dolares` es
+  obligatorio en ahorro y prohibido en el resto, y `monto` puede ser 0 solo en ahorro (el
+  saldo inicial: dólares que ya estaban). No se guarda ninguna cotización.
 - **Las fechas son fechas civiles `YYYY-MM-DD`**, no instantes, y los valores por defecto
   (`fecha` de un movimiento, `mes` de un listado) se calculan en
   `America/Argentina/Cordoba` (RNF-D2). A las 22:30 del 31 de agosto acá, en UTC ya es
@@ -154,7 +161,7 @@ Las tres entidades — copiar a mano en `web/`:
 
 ```ts
 const tipoCuentaSchema = z.enum(['efectivo', 'debito', 'credito'])
-const tipoCategoriaSchema = z.enum(['ingreso', 'egreso'])
+const tipoCategoriaSchema = z.enum(['ingreso', 'egreso', 'ahorro'])
 
 const cuentaSchema = z.object({
   id: z.number(),
@@ -177,7 +184,8 @@ const movimientoSchema = z.object({
   monto: z.number(), // centavos, positivo
   fecha: z.iso.date(), // 'YYYY-MM-DD'
   descripcion: z.string().nullable(),
-  reintegro: z.boolean(), // solo puede ser true en una categoría de egreso
+  reintegro: z.boolean(), // true solo en egreso (reintegro) o ahorro (retiro)
+  dolares: z.number().nullable(), // centavos de dólar; solo en ahorro, null en el resto
   cuenta: z.object({ id: z.number(), nombre: z.string() }),
   categoria: z.object({
     id: z.number(),
@@ -296,28 +304,31 @@ cargado arriba, que es donde se lo busca.
 
 ```ts
 const movimientoNuevoSchema = z.object({
-  monto: z.int().positive().max(999_999_999_99), // centavos
+  monto: z.int().nonnegative().max(999_999_999_99), // centavos; 0 solo en ahorro
   fecha: z.iso.date().optional(), // por defecto, hoy en Córdoba
   descripcion: z.string().trim().max(200).optional(),
   cuentaId: z.int().positive(),
   categoriaId: z.int().positive(),
   reintegro: z.boolean().optional(), // por defecto, false
+  dolares: z.int().positive().max(999_999_999_99).nullable().optional(), // solo en ahorro
 })
 
 // Todos opcionales: el PATCH es parcial y lo que no viene no se toca.
 // `descripcion` acepta null porque vaciarla es una edición válida.
 const cambiosMovimientoSchema = z.object({
-  monto: z.int().positive().max(999_999_999_99).optional(),
+  monto: z.int().nonnegative().max(999_999_999_99).optional(),
   fecha: z.iso.date().optional(),
   descripcion: z.string().trim().max(200).nullable().optional(),
   cuentaId: z.int().positive().optional(),
   categoriaId: z.int().positive().optional(),
   reintegro: z.boolean().optional(),
+  dolares: z.int().positive().max(999_999_999_99).nullable().optional(),
 })
 ```
 
 El `PATCH` valida el estado **resultante**: mover un reintegro a una categoría de ingreso
-sin mandar `reintegro: false` también es `400`.
+sin mandar `reintegro: false` también es `400`, y lo mismo mover un aporte a una
+categoría que no es de ahorro sin mandar `dolares: null`.
 
 **Un `POST` acepta una cuenta inactiva** a propósito: sirve para cargar un gasto viejo de
 una tarjeta ya dada de baja. Lo que no la ofrece son los selectores.
@@ -331,7 +342,9 @@ const resumenSchema = z.object({
   mes: z.string(),
   ingresos: z.number(),
   egresos: z.number(),
-  balance: z.number(), // ingresos - egresos; puede ser negativo
+  balance: z.number(), // ingresos - egresos; puede ser negativo. No descuenta el ahorro
+  ahorro: z.number(), // pesos que fueron a ahorro, netos de retiros
+  disponible: z.number(), // balance - ahorro: lo que sobró y quedó a mano
   categorias: z.array(
     z.object({
       id: z.number(),
@@ -373,6 +386,8 @@ const comparativaSchema = z.object({
   primero, para arriba o para abajo.
 - `variacion` es **`null`** cuando el mes anterior fue 0, no `100` ni infinito: no existe
   el porcentaje de aumento sobre nada. También cuando quedó negativo por un reintegro.
+- Las categorías de ahorro aparecen en `categorias` con `tipo: 'ahorro'`, y su porcentaje
+  es contra el ahorro del mes, como cualquier otro tipo.
 - Un mes sin movimientos devuelve todo en 0 y la lista vacía. Nunca `NaN`.
 
 #### Tendencia y ritmo
@@ -388,6 +403,8 @@ const tendenciaSchema = z.array(
     ingresos: z.number(),
     egresos: z.number(), // neto de reintegros
     balance: z.number(), // ingresos - egresos
+    ahorro: z.number(), // neto de retiros, en pesos
+    disponible: z.number(), // balance - ahorro
   }),
 )
 ```
@@ -413,14 +430,48 @@ const ritmoSchema = z.object({
 })
 ```
 
+#### Ahorros (RF-F11)
+
+`GET /api/finanzas/ahorros?hasta=YYYY-MM&meses=12` → `200`. `hasta` es el mes en curso por
+defecto y `meses` va de 2 a 24 (12 por defecto). Todo en **centavos de dólar**, sin
+cotización:
+
+```ts
+const ahorrosSchema = z.object({
+  dolares: z.number(), // el total de todos los fondos, neto de retiros
+  fondos: z.array(
+    z.object({
+      id: z.number(),
+      nombre: z.string(),
+      color: colorSchema,
+      dolares: z.number(),
+      dolarPromedio: z.number().nullable(), // centavos de peso por dólar; null sin aportes con pesos o sin saldo
+    }),
+  ),
+  meses: z.array(
+    z.object({
+      mes: z.string(), // YYYY-MM, del más viejo al más nuevo, también los vacíos
+      aportado: z.number(), // neto del mes; negativo si se retiró más de lo que entró
+      acumulado: z.number(), // al cierre del mes, contando lo anterior a la ventana
+    }),
+  ),
+})
+```
+
+- Los fondos son **todas** las categorías de ahorro, también las que no tienen
+  movimientos (en 0), ordenadas por dólares.
+- `dolarPromedio` sale solo de los aportes con pesos: el saldo inicial (monto 0) y los
+  retiros no cuentan, porque no dicen a cuánto se compró. Con el fondo en 0 es `null`:
+  no quedan dólares de los que decir a cuánto se compraron.
+
 #### Códigos
 
 | Código | Cuerpo |
 |---|---|
-| `200` | La entidad (`GET /:id`, `PATCH`), el array del listado, el resumen, la tendencia o el ritmo |
+| `200` | La entidad (`GET /:id`, `PATCH`), el array del listado, el resumen, la tendencia, el ritmo o los ahorros |
 | `201` | La entidad recién creada (`POST`); `{ cuentas, categorias }` en la semilla |
 | `204` | Sin cuerpo (`DELETE`) |
-| `400` | `{ error: 'Id inválido' \| 'Filtros inválidos' \| 'Cambios inválidos' \| 'Cuenta inválida' \| 'Categoría inválida' \| 'Movimiento inválido' \| 'La cuenta o la categoría no existe' \| 'La categoría destino no sirve' \| 'Un reintegro va en una categoría de egreso' }` |
+| `400` | `{ error: 'Id inválido' \| 'Filtros inválidos' \| 'Cambios inválidos' \| 'Cuenta inválida' \| 'Categoría inválida' \| 'Movimiento inválido' \| 'La cuenta o la categoría no existe' \| 'La categoría destino no sirve' \| 'Un reintegro va en una categoría de egreso o de ahorro' \| 'Los dólares van en las categorías de ahorro, y solo ahí' \| 'El monto 0 solo vale en un movimiento de ahorro' }` |
 | `404` | `{ error: 'No encontrada' }` (cuenta, categoría) / `{ error: 'No encontrado' }` (movimiento) |
 | `409` | `{ error, movimientos }` en los borrados con historia; `{ error: 'Ya hay cuentas o categorías' }` en la semilla |
 
@@ -438,11 +489,11 @@ otro lado.
 
 ```ts
 {
-  version: 2, // la 1 traía también notas, tags, tareas y vínculos (retirados en la etapa 6)
+  version: 3, // la 2 no tenía ahorros; la 1 traía también notas, tags, tareas y vínculos
   generadoEn: '2026-12-11T18:00:00.000Z',
   cuentas: [{ id, nombre, tipo, activa }],
   categorias: [{ id, nombre, tipo, color }],
-  movimientos: [{ id, monto, fecha, descripcion, reintegro, cuentaId, categoriaId }],
+  movimientos: [{ id, monto, fecha, descripcion, reintegro, dolares, cuentaId, categoriaId }],
 }
 ```
 

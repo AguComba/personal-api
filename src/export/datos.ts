@@ -11,10 +11,11 @@ import { account, category, transaction } from '../db/schema.ts'
 // tenga que aprender para leer su propio archivo.
 //
 // La versión 2 es la de la etapa 6: con notas, tareas y vínculos retirados, el
-// archivo trae solo cuentas, categorías y movimientos.
+// archivo trae solo cuentas, categorías y movimientos. La 3 suma los ahorros:
+// el tipo de categoría `ahorro` y `dolares` en cada movimiento.
 
 /** Sube cuando cambie la forma del archivo. Lo primero que mira quien lo lea. */
-const VERSION = 2
+const VERSION = 3
 
 /**
  * La base entera en un objeto, listo para `JSON.stringify`.
@@ -50,6 +51,8 @@ export const volcarBase = (generadoEn: string) => ({
       fecha: transaction.date,
       descripcion: transaction.description,
       reintegro: transaction.refund,
+      // Centavos de dólar, solo en movimientos de ahorro.
+      dolares: transaction.amountUsd,
       cuentaId: transaction.accountId,
       categoriaId: transaction.categoryId,
     })

@@ -3,6 +3,7 @@ import { db } from '../db/index.ts'
 import { account, category, transaction } from '../db/schema.ts'
 import { type Color, colorPorNombre } from '../dominio/colores.ts'
 import { rangoDelMes, restarDias } from '../dominio/fechas.ts'
+import type { DolaresDelMes, TotalDeFondo } from './ahorros.ts'
 import { coincide, terminosDe } from './busqueda.ts'
 import type { TipoCategoria, TotalDeCategoria } from './resumen.ts'
 import type { EgresoDelDia } from './ritmo.ts'
@@ -21,7 +22,8 @@ export type { TipoCategoria, TotalDeCategoria }
 //   tipo y dejaría existir un egreso positivo que ninguna validación barata
 //   detecta. La única excepción es `refund`: un reintegro va en una categoría
 //   de egreso y **suma**, porque es plata de ese gasto que vuelve. Es un flag
-//   explícito y no un monto negativo por el mismo motivo.
+//   explícito y no un monto negativo por el mismo motivo. En una categoría de
+//   **ahorro** el mismo flag es un retiro: plata que sale del fondo y vuelve.
 // - **Antes de borrar o de insertar se verifica, dentro de la misma
 //   transacción.** Con `foreign_keys = ON` una FK que falla sale como excepción
 //   y termina en un 500 genérico; lo que hay que devolver es un 409 o un 400 que
@@ -60,6 +62,8 @@ export type Movimiento = {
   fecha: string
   descripcion: string | null
   reintegro: boolean
+  /** Centavos de dólar. Solo en movimientos de ahorro; en el resto, `null`. */
+  dolares: number | null
   cuenta: { id: number; nombre: string }
   categoria: { id: number; nombre: string; tipo: TipoCategoria; color: Color }
 }
@@ -261,6 +265,7 @@ const columnasMovimiento = {
   fecha: transaction.date,
   descripcion: transaction.description,
   reintegro: transaction.refund,
+  dolares: transaction.amountUsd,
   cuentaId: account.id,
   cuentaNombre: account.name,
   categoriaId: category.id,
@@ -275,6 +280,7 @@ type FilaMovimiento = { [K in keyof typeof columnasMovimiento]: unknown } & {
   fecha: string
   descripcion: string | null
   reintegro: boolean
+  dolares: number | null
   cuentaId: number
   cuentaNombre: string
   categoriaId: number
@@ -289,6 +295,7 @@ const armarMovimiento = (fila: FilaMovimiento): Movimiento => ({
   fecha: fila.fecha,
   descripcion: fila.descripcion,
   reintegro: fila.reintegro,
+  dolares: fila.dolares,
   cuenta: { id: fila.cuentaId, nombre: fila.cuentaNombre },
   categoria: {
     id: fila.categoriaId,
@@ -371,20 +378,33 @@ export const listarMovimientos = ({
 
 export const obtenerMovimiento = (id: number): Movimiento | null => leerMovimiento(db, id)
 
+/** Por qué un movimiento no se puede guardar. Cada uno es un 400 distinto. */
+export type MovimientoInvalido =
+  | 'referencia-invalida'
+  | 'reintegro-invalido'
+  | 'dolares-invalido'
+  | 'monto-invalido'
+
 /**
- * Si la cuenta y la categoría existen y, para un reintegro, si la categoría es
- * de egreso. Un reintegro de "Sueldo" no significa nada: sería un ingreso que
- * resta de los ingresos, o sea un egreso escrito al revés.
+ * Si el movimiento, **tal como quedaría guardado**, es coherente:
  *
- * Una cuenta inactiva se acepta a propósito: sirve para cargar un gasto viejo de
- * una tarjeta que ya di de baja. Lo que no la ofrece son los selectores.
+ * - La cuenta y la categoría existen. Una cuenta inactiva se acepta a
+ *   propósito: sirve para cargar un gasto viejo de una tarjeta que ya di de
+ *   baja. Lo que no la ofrece son los selectores.
+ * - Un reintegro va en una categoría de egreso o de ahorro (donde es un
+ *   retiro). Un reintegro de "Sueldo" no significa nada: sería un ingreso que
+ *   resta de los ingresos, o sea un egreso escrito al revés.
+ * - Un movimiento de ahorro lleva dólares, y uno que no es de ahorro no. Si no,
+ *   el fondo sumaría dólares que nadie compró, o un gasto arrastraría dólares
+ *   que el total de ahorros no ve.
+ * - Monto 0 solo en ahorro: es el saldo inicial de un fondo, dólares que ya
+ *   tenía y por los que este mes no salió ningún peso. Un gasto de $ 0 es un
+ *   tipeo.
  */
-const revisarReferencias = (
+const revisarMovimiento = (
   tx: Tx,
-  cuentaId: number,
-  categoriaId: number,
-  reintegro: boolean,
-): 'ok' | 'referencia-invalida' | 'reintegro-invalido' => {
+  { cuentaId, categoriaId, reintegro, dolares, monto }: EstadoDeMovimiento,
+): 'ok' | MovimientoInvalido => {
   const cuenta = tx.select({ id: account.id }).from(account).where(eq(account.id, cuentaId)).get()
   const categoria = tx
     .select({ tipo: category.kind })
@@ -393,9 +413,21 @@ const revisarReferencias = (
     .get()
 
   if (!cuenta || !categoria) return 'referencia-invalida'
-  if (reintegro && categoria.tipo !== 'egreso') return 'reintegro-invalido'
+  if (reintegro && categoria.tipo === 'ingreso') return 'reintegro-invalido'
+
+  const esAhorro = categoria.tipo === 'ahorro'
+  if (esAhorro !== (dolares !== null)) return 'dolares-invalido'
+  if (monto === 0 && !esAhorro) return 'monto-invalido'
 
   return 'ok'
+}
+
+type EstadoDeMovimiento = {
+  monto: number
+  cuentaId: number
+  categoriaId: number
+  reintegro: boolean
+  dolares: number | null
 }
 
 export const crearMovimiento = (datos: {
@@ -405,10 +437,13 @@ export const crearMovimiento = (datos: {
   cuentaId: number
   categoriaId: number
   reintegro?: boolean
-}): Movimiento | 'referencia-invalida' | 'reintegro-invalido' =>
+  dolares?: number | null
+}): Movimiento | MovimientoInvalido =>
   db.transaction((tx) => {
     const reintegro = datos.reintegro ?? false
-    const revision = revisarReferencias(tx, datos.cuentaId, datos.categoriaId, reintegro)
+    const dolares = datos.dolares ?? null
+
+    const revision = revisarMovimiento(tx, { ...datos, reintegro, dolares })
     if (revision !== 'ok') return revision
 
     const { id } = tx
@@ -420,6 +455,7 @@ export const crearMovimiento = (datos: {
         accountId: datos.cuentaId,
         categoryId: datos.categoriaId,
         refund: reintegro,
+        amountUsd: dolares,
       })
       .returning({ id: transaction.id })
       .get()
@@ -436,23 +472,25 @@ export const actualizarMovimiento = (
     cuentaId?: number
     categoriaId?: number
     reintegro?: boolean
+    dolares?: number | null
   },
-): Movimiento | null | 'referencia-invalida' | 'reintegro-invalido' =>
+): Movimiento | null | MovimientoInvalido =>
   db.transaction((tx) => {
     const actual = tx.select().from(transaction).where(eq(transaction.id, id)).get()
     if (!actual) return null
 
-    const { monto, fecha, descripcion, cuentaId, categoriaId, reintegro } = cambios
+    const { monto, fecha, descripcion, cuentaId, categoriaId, reintegro, dolares } = cambios
 
     // Se revisa el estado **resultante**, no solo lo que viene: pasar un
-    // reintegro a una categoría de ingreso sin tocar `reintegro` también lo
-    // dejaría inválido.
-    const revision = revisarReferencias(
-      tx,
-      cuentaId ?? actual.accountId,
-      categoriaId ?? actual.categoryId,
-      reintegro ?? actual.refund,
-    )
+    // reintegro a una categoría de ingreso sin tocar `reintegro`, o un aporte a
+    // una de egreso sin vaciar `dolares`, también lo dejaría inválido.
+    const revision = revisarMovimiento(tx, {
+      monto: monto ?? actual.amount,
+      cuentaId: cuentaId ?? actual.accountId,
+      categoriaId: categoriaId ?? actual.categoryId,
+      reintegro: reintegro ?? actual.refund,
+      dolares: dolares === undefined ? actual.amountUsd : dolares,
+    })
     if (revision !== 'ok') return revision
 
     tx.update(transaction)
@@ -463,6 +501,7 @@ export const actualizarMovimiento = (
         ...(cuentaId !== undefined && { accountId: cuentaId }),
         ...(categoriaId !== undefined && { categoryId: categoriaId }),
         ...(reintegro !== undefined && { refund: reintegro }),
+        ...(dolares !== undefined && { amountUsd: dolares }),
       })
       .where(eq(transaction.id, id))
       .run()
@@ -598,6 +637,53 @@ export const egresosPorDia = (mes: string): EgresoDelDia[] => {
       and(eq(category.kind, 'egreso'), gte(transaction.date, desde), lte(transaction.date, hasta)),
     )
     .groupBy(transaction.date)
+    .all()
+}
+
+// ─── Ahorros (RF-F11) ───────────────────────────────────────────────────────
+
+/** Los dólares netos: un retiro resta del fondo, igual que un reintegro. */
+const dolaresNetos = sql<number>`coalesce(sum(case when ${transaction.refund} then -${transaction.amountUsd} else ${transaction.amountUsd} end), 0)`
+
+/** Una columna de los aportes que costaron pesos: ni retiros ni saldo inicial. */
+const deAportesConPesos = (columna: typeof transaction.amount | typeof transaction.amountUsd) =>
+  sql<number>`coalesce(sum(case when not ${transaction.refund} and ${transaction.amount} > 0 then ${columna} end), 0)`
+
+/**
+ * Cada fondo de ahorro con sus dólares de toda la historia. `leftJoin` desde
+ * `category`: un fondo recién creado, sin aportes, aparece en 0 en vez de
+ * desaparecer.
+ */
+export const totalesPorFondo = (): TotalDeFondo[] =>
+  db
+    .select({
+      id: category.id,
+      nombre: category.name,
+      color: category.color,
+      dolares: dolaresNetos,
+      pesosComprados: deAportesConPesos(transaction.amount),
+      dolaresComprados: deAportesConPesos(transaction.amountUsd),
+    })
+    .from(category)
+    .leftJoin(transaction, eq(transaction.categoryId, category.id))
+    .where(eq(category.kind, 'ahorro'))
+    .groupBy(category.id)
+    .all()
+
+/**
+ * Los dólares netos de cada mes con movimientos de ahorro, de **toda** la
+ * historia: el acumulado de `armarAhorros` arranca con lo anterior a la ventana.
+ * Son unas pocas filas por año, no hace falta acotarlas.
+ */
+export const dolaresPorMes = (): DolaresDelMes[] => {
+  const mes = sql<string>`substr(${transaction.date}, 1, 7)`
+
+  return db
+    .select({ mes, dolares: dolaresNetos })
+    .from(transaction)
+    .innerJoin(category, eq(category.id, transaction.categoryId))
+    .where(eq(category.kind, 'ahorro'))
+    .groupBy(mes)
     .all()
 }
 

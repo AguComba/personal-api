@@ -50,6 +50,13 @@
       "when": 1797014203275,
       "tag": "0006_retirar_modulos",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797023066761,
+      "tag": "0007_ahorros",
+      "breakpoints": true
     }
   ]
 }

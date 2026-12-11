@@ -2,6 +2,7 @@ import { type Request, Router } from 'express'
 import { z } from 'zod'
 import { colorSchema } from '../dominio/colores.ts'
 import { fechaCivil, mesActual, mesAnterior } from '../dominio/fechas.ts'
+import { armarAhorros } from './ahorros.ts'
 import {
   actualizarCategoria,
   actualizarCuenta,
@@ -13,16 +14,19 @@ import {
   crearCuenta,
   crearMovimiento,
   datosDeCargaRapida,
+  dolaresPorMes,
   egresosPorDia,
   listarCategorias,
   listarCuentas,
   listarMovimientos,
+  type MovimientoInvalido,
   obtenerMovimiento,
   sembrar,
   totalesPorCategoria,
+  totalesPorFondo,
   totalesPorMes,
 } from './datos.ts'
-import { montoSchema } from './dinero.ts'
+import { dolaresSchema, montoOCeroSchema } from './dinero.ts'
 import { compararMeses, construirResumen } from './resumen.ts'
 import { armarRitmo } from './ritmo.ts'
 import { armarTendencia, mesesHasta } from './tendencia.ts'
@@ -34,7 +38,7 @@ const DESCRIPCION_MAXIMA = 200
 
 const nombreSchema = z.string().trim().min(1).max(NOMBRE_MAXIMO)
 const tipoCuentaSchema = z.enum(['efectivo', 'debito', 'credito'])
-const tipoCategoriaSchema = z.enum(['ingreso', 'egreso'])
+const tipoCategoriaSchema = z.enum(['ingreso', 'egreso', 'ahorro'])
 const descripcionSchema = z.string().trim().max(DESCRIPCION_MAXIMA)
 
 // La fecha civil de un movimiento, `YYYY-MM-DD`: el mismo formato que devuelve
@@ -68,26 +72,33 @@ const cambiosCategoriaSchema = z.object({
 })
 
 // El monto viaja en centavos y **siempre positivo**: el signo lo da el tipo de
-// la categoría (RNF-D1), y `reintegro` lo invierte en una de egreso. Sin
-// `fecha` se toma hoy en Córdoba, que es lo que hace la carga rápida de RF-F2.
+// la categoría (RNF-D1), y `reintegro` lo invierte en una de egreso (en una de
+// ahorro es un retiro). Sin `fecha` se toma hoy en Córdoba, que es lo que hace
+// la carga rápida de RF-F2.
+//
+// El 0 y `dolares` pasan acá y los filtra `datos.ts`, que es donde se sabe si
+// la categoría es de ahorro: monto 0 solo en un saldo inicial, y `dolares`
+// obligatorio en ahorro y prohibido en el resto.
 const movimientoNuevoSchema = z.object({
-  monto: montoSchema,
+  monto: montoOCeroSchema,
   fecha: fechaSchema.optional(),
   descripcion: descripcionSchema.optional(),
   cuentaId: z.int().positive(),
   categoriaId: z.int().positive(),
   reintegro: z.boolean().optional(),
+  dolares: dolaresSchema.nullable().optional(),
 })
 
 // Todos opcionales: el `PATCH` es parcial y lo que no viene no se toca.
 // `descripcion` acepta `null` porque vaciarla es una edición válida.
 const cambiosMovimientoSchema = z.object({
-  monto: montoSchema.optional(),
+  monto: montoOCeroSchema.optional(),
   fecha: fechaSchema.optional(),
   descripcion: descripcionSchema.nullable().optional(),
   cuentaId: z.int().positive().optional(),
   categoriaId: z.int().positive().optional(),
   reintegro: z.boolean().optional(),
+  dolares: dolaresSchema.nullable().optional(),
 })
 
 const filtrosMovimientosSchema = z.object({
@@ -104,7 +115,22 @@ const filtroTendenciaSchema = z.object({
   hasta: mesSchema.optional(),
   meses: z.coerce.number().int().min(2).max(12).default(6),
 })
+const filtroAhorrosSchema = z.object({
+  hasta: mesSchema.optional(),
+  meses: z.coerce.number().int().min(2).max(24).default(12),
+})
 const borradoCategoriaSchema = z.object({ reasignarA: idSchema.optional() })
+
+/** El 400 de cada motivo por el que `datos.ts` rechaza un movimiento. */
+const ERROR_DE_MOVIMIENTO: Record<MovimientoInvalido, string> = {
+  'referencia-invalida': 'La cuenta o la categoría no existe',
+  'reintegro-invalido': 'Un reintegro va en una categoría de egreso o de ahorro',
+  'dolares-invalido': 'Los dólares van en las categorías de ahorro, y solo ahí',
+  'monto-invalido': 'El monto 0 solo vale en un movimiento de ahorro',
+}
+
+const esInvalido = (resultado: unknown): resultado is MovimientoInvalido =>
+  typeof resultado === 'string' && resultado in ERROR_DE_MOVIMIENTO
 
 export const rutasFinanzas = Router()
 
@@ -304,13 +330,8 @@ rutasFinanzas.post('/movimientos', (req, res) => {
     fecha: cuerpo.data.fecha ?? fechaCivil(new Date()),
   })
 
-  if (movimiento === 'referencia-invalida') {
-    res.status(400).json({ error: 'La cuenta o la categoría no existe' })
-    return
-  }
-
-  if (movimiento === 'reintegro-invalido') {
-    res.status(400).json({ error: 'Un reintegro va en una categoría de egreso' })
+  if (esInvalido(movimiento)) {
+    res.status(400).json({ error: ERROR_DE_MOVIMIENTO[movimiento] })
     return
   }
 
@@ -347,13 +368,8 @@ rutasFinanzas.patch('/movimientos/:id', (req, res) => {
   }
 
   const movimiento = actualizarMovimiento(id.data, cambios.data)
-  if (movimiento === 'referencia-invalida') {
-    res.status(400).json({ error: 'La cuenta o la categoría no existe' })
-    return
-  }
-
-  if (movimiento === 'reintegro-invalido') {
-    res.status(400).json({ error: 'Un reintegro va en una categoría de egreso' })
+  if (esInvalido(movimiento)) {
+    res.status(400).json({ error: ERROR_DE_MOVIMIENTO[movimiento] })
     return
   }
 
@@ -433,4 +449,18 @@ rutasFinanzas.get('/ritmo', (req, res) => {
   const anterior = mesAnterior(mes)
 
   res.json(armarRitmo(mes, anterior, hoy, egresosPorDia(mes), egresosPorDia(anterior)))
+})
+
+// ─── Ahorros (RF-F11) ───────────────────────────────────────────────────────
+
+rutasFinanzas.get('/ahorros', (req, res) => {
+  const filtro = filtroAhorrosSchema.safeParse(req.query)
+  if (!filtro.success) {
+    res.status(400).json({ error: 'Filtros inválidos' })
+    return
+  }
+
+  const meses = mesesHasta(filtro.data.hasta ?? mesActual(new Date()), filtro.data.meses)
+
+  res.json(armarAhorros(meses, totalesPorFondo(), dolaresPorMes()))
 })

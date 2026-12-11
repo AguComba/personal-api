@@ -21,6 +21,14 @@ const ingreso = (id: number, nombre: string, total: number): TotalDeCategoria =>
   total,
 })
 
+const ahorro = (id: number, nombre: string, total: number): TotalDeCategoria => ({
+  id,
+  nombre,
+  tipo: 'ahorro',
+  color: 'azul',
+  total,
+})
+
 describe('construirResumen', () => {
   it('separa los totales por tipo y saca el balance', () => {
     const resumen = construirResumen('2026-08', [
@@ -51,6 +59,8 @@ describe('construirResumen', () => {
       ingresos: 0,
       egresos: 0,
       balance: 0,
+      ahorro: 0,
+      disponible: 0,
       categorias: [],
     })
   })
@@ -120,6 +130,47 @@ describe('construirResumen', () => {
 
       expect(categorias.at(-1)?.nombre).toBe('Karting')
     })
+  })
+})
+
+describe('construirResumen con ahorro', () => {
+  const totales = [
+    ingreso(1, 'Sueldo', 100_000_00),
+    egreso(2, 'Supermercado', 30_000_00),
+    ahorro(3, 'Dólares', 50_000_00),
+  ]
+
+  it('no cuenta el ahorro como egreso ni lo descuenta del balance', () => {
+    const resumen = construirResumen('2026-12', totales)
+
+    expect(resumen.egresos).toBe(30_000_00)
+    expect(resumen.balance).toBe(70_000_00)
+  })
+
+  it('lo descuenta de lo disponible', () => {
+    const resumen = construirResumen('2026-12', totales)
+
+    expect(resumen.ahorro).toBe(50_000_00)
+    expect(resumen.disponible).toBe(20_000_00)
+  })
+
+  it('con más retiros que aportes, el ahorro queda negativo y suma a lo disponible', () => {
+    const resumen = construirResumen('2026-12', [
+      ingreso(1, 'Sueldo', 100_000_00),
+      ahorro(3, 'Dólares', -10_000_00),
+    ])
+
+    expect(resumen.ahorro).toBe(-10_000_00)
+    expect(resumen.disponible).toBe(110_000_00)
+  })
+
+  it('mide el porcentaje de un fondo contra el ahorro, no contra los egresos', () => {
+    const resumen = construirResumen('2026-12', [...totales, ahorro(4, 'Viaje', 50_000_00)])
+    const porNombre = new Map(resumen.categorias.map((c) => [c.nombre, c.porcentaje]))
+
+    expect(porNombre.get('Dólares')).toBe(50)
+    expect(porNombre.get('Viaje')).toBe(50)
+    expect(porNombre.get('Supermercado')).toBe(100)
   })
 })
 

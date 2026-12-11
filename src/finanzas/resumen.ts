@@ -30,7 +30,12 @@ export type Resumen = {
   mes: string
   ingresos: number
   egresos: number
+  /** Ingresos menos egresos: lo que sobró del mes. No descuenta el ahorro. */
   balance: number
+  /** Pesos que fueron a un fondo de ahorro en el mes, netos de retiros. */
+  ahorro: number
+  /** Lo que sobró y quedó a mano: el balance menos lo que fue a ahorro. */
+  disponible: number
   categorias: CategoriaDelResumen[]
 }
 
@@ -62,7 +67,13 @@ const sumarPositivos = (totales: TotalDeCategoria[], tipo: TipoCategoria) =>
   )
 
 /**
- * RF-F5: ingresos, egresos, balance y el desglose por categoría.
+ * RF-F5: ingresos, egresos, balance y el desglose por categoría. RF-F11: el
+ * ahorro y lo disponible.
+ *
+ * El ahorro **no es un egreso**: no es plata que se gastó, así que no entra en
+ * `egresos`, ni en el ritmo, ni en "en qué se va". Tampoco toca `balance`, que
+ * sigue siendo lo que sobró del mes (y la CLI lo lee así); lo que lo descuenta
+ * es `disponible`.
  *
  * El porcentaje es **contra el total de su propio tipo**, no contra la suma de
  * todo: una categoría de ingreso medida contra los egresos no significa nada, y
@@ -77,9 +88,11 @@ const sumarPositivos = (totales: TotalDeCategoria[], tipo: TipoCategoria) =>
 export const construirResumen = (mes: string, totales: TotalDeCategoria[]): Resumen => {
   const ingresos = sumar(totales, 'ingreso')
   const egresos = sumar(totales, 'egreso')
-  const base = {
+  const ahorro = sumar(totales, 'ahorro')
+  const base: Record<TipoCategoria, number> = {
     ingreso: sumarPositivos(totales, 'ingreso'),
     egreso: sumarPositivos(totales, 'egreso'),
+    ahorro: sumarPositivos(totales, 'ahorro'),
   }
 
   const categorias = totales
@@ -94,7 +107,9 @@ export const construirResumen = (mes: string, totales: TotalDeCategoria[]): Resu
     }))
     .sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre))
 
-  return { mes, ingresos, egresos, balance: ingresos - egresos, categorias }
+  const balance = ingresos - egresos
+
+  return { mes, ingresos, egresos, balance, ahorro, disponible: balance - ahorro, categorias }
 }
 
 /**

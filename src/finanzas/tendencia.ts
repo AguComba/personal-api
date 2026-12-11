@@ -17,6 +17,9 @@ export type MesDeTendencia = {
   ingresos: number
   egresos: number
   balance: number
+  /** Lo mismo que en el resumen: el ahorro no es egreso ni toca el balance. */
+  ahorro: number
+  disponible: number
 }
 
 /** Los `cantidad` meses que terminan en `hasta`, del más viejo al más nuevo. */
@@ -33,7 +36,8 @@ export const mesesHasta = (hasta: string, cantidad: number): string[] => {
  * Los totales que caen fuera de `meses` se ignoran.
  */
 export const armarTendencia = (meses: string[], totales: TotalDeMes[]): MesDeTendencia[] => {
-  const porMes = new Map(meses.map((mes) => [mes, { ingreso: 0, egreso: 0 }]))
+  const vacio = (): Record<TipoCategoria, number> => ({ ingreso: 0, egreso: 0, ahorro: 0 })
+  const porMes = new Map(meses.map((mes) => [mes, vacio()]))
 
   for (const { mes, tipo, total } of totales) {
     const acumulado = porMes.get(mes)
@@ -41,7 +45,16 @@ export const armarTendencia = (meses: string[], totales: TotalDeMes[]): MesDeTen
   }
 
   return meses.map((mes) => {
-    const { ingreso, egreso } = porMes.get(mes) ?? { ingreso: 0, egreso: 0 }
-    return { mes, ingresos: ingreso, egresos: egreso, balance: ingreso - egreso }
+    const { ingreso, egreso, ahorro } = porMes.get(mes) ?? vacio()
+    const balance = ingreso - egreso
+
+    return {
+      mes,
+      ingresos: ingreso,
+      egresos: egreso,
+      balance,
+      ahorro,
+      disponible: balance - ahorro,
+    }
   })
 }

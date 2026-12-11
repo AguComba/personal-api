@@ -24,7 +24,9 @@ export const account = sqliteTable('account', {
 export const category = sqliteTable('category', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   name: text('name').notNull(),
-  kind: text('kind', { enum: ['ingreso', 'egreso'] }).notNull(),
+  // `ahorro` es un fondo: lo que va ahí sale de lo disponible sin ser un gasto.
+  // Ver `amount_usd` en `transaction`.
+  kind: text('kind', { enum: ['ingreso', 'egreso', 'ahorro'] }).notNull(),
   color: text('color', { enum: COLORES }).notNull(),
 })
 
@@ -47,7 +49,19 @@ export const transaction = sqliteTable(
     // Así el karting que pagué entero y me devolvieron en parte cuesta lo que
     // puse de verdad, y no infla los ingresos y los egresos a la vez. Solo vale
     // con categorías de egreso: lo verifica `crearMovimiento`.
+    //
+    // En una categoría de **ahorro** el mismo flag es un **retiro**: plata que
+    // sale del fondo y vuelve a lo disponible. Es la misma idea —plata que
+    // vuelve— y por eso no es una columna aparte.
     refund: integer('refund', { mode: 'boolean' }).notNull().default(false),
+    // Centavos de dólar: los dólares que entraron al fondo (o salieron, en un
+    // retiro). Solo en categorías de ahorro, y ahí es obligatorio; en el resto,
+    // `null`. Lo verifica `crearMovimiento`.
+    //
+    // `amount` sigue siendo pesos: los que dejaron de estar disponibles al
+    // comprar los dólares. Son dos números y no una cotización a propósito: no
+    // se convierte nada, y múltiples monedas sigue fuera de alcance (§6).
+    amountUsd: integer('amount_usd'),
   },
   (t) => [
     index('transaction_date_idx').on(t.date),

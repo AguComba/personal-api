@@ -16,6 +16,17 @@ export const MONTO_MAXIMO = 999_999_999_99
 export const montoSchema = z.int().positive().max(MONTO_MAXIMO)
 
 /**
+ * Lo mismo, pero acepta 0. Solo vale en un movimiento de ahorro: el saldo
+ * inicial de un fondo son dólares que ya tenía, y por ellos este mes no salió
+ * ningún peso. Que el 0 sea de ahorro y de nada más lo verifica `datos.ts`, que
+ * es donde se conoce el tipo de la categoría.
+ */
+export const montoOCeroSchema = z.int().nonnegative().max(MONTO_MAXIMO)
+
+/** Centavos de dólar: la misma unidad y el mismo tope que los pesos. */
+export const dolaresSchema = montoSchema
+
+/**
  * La parte entera, con o sin puntos de miles.
  *
  * Los grupos se validan (`1.234.567`, no `1.23.456`): un separador mal puesto
