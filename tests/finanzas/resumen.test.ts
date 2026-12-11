@@ -86,6 +86,41 @@ describe('construirResumen', () => {
 
     expect(categorias.map((c) => c.nombre)).toEqual(['Sueldo', 'Supermercado', 'Transporte'])
   })
+
+  describe('con una categoría negativa por un reintegro', () => {
+    // Karting: gasté 10.000 y me devolvieron 40.000 de lo de un mes anterior.
+    const totales = [
+      ingreso(1, 'Sueldo', 100_000_00),
+      egreso(2, 'Supermercado', 30_000_00),
+      egreso(3, 'Transporte', 10_000_00),
+      egreso(4, 'Karting', -30_000_00),
+    ]
+
+    it('descuenta lo devuelto de los egresos y no lo cuenta como ingreso', () => {
+      const resumen = construirResumen('2026-08', totales)
+
+      expect(resumen.ingresos).toBe(100_000_00)
+      expect(resumen.egresos).toBe(10_000_00)
+      expect(resumen.balance).toBe(90_000_00)
+    })
+
+    it('mide los porcentajes contra las positivas y deja la negativa en 0', () => {
+      // Contra el neto (10.000), Supermercado daría 300%.
+      const porNombre = new Map(
+        construirResumen('2026-08', totales).categorias.map((c) => [c.nombre, c.porcentaje]),
+      )
+
+      expect(porNombre.get('Supermercado')).toBe(75)
+      expect(porNombre.get('Transporte')).toBe(25)
+      expect(porNombre.get('Karting')).toBe(0)
+    })
+
+    it('la manda al final del desglose', () => {
+      const { categorias } = construirResumen('2026-08', totales)
+
+      expect(categorias.at(-1)?.nombre).toBe('Karting')
+    })
+  })
 })
 
 describe('compararMeses', () => {
@@ -125,6 +160,19 @@ describe('compararMeses', () => {
     const { categorias } = compararMeses('2026-08', '2026-07', [egreso(1, 'Ocio', 5_000_00)], [])
 
     expect(categorias[0].variacion).toBe(null)
+  })
+
+  it('deja la variación en null cuando el mes anterior quedó negativo', () => {
+    // Un reintegro dejó la categoría en -10.000: un porcentaje contra eso daría
+    // vuelta el sentido del cambio.
+    const { categorias } = compararMeses(
+      '2026-08',
+      '2026-07',
+      [egreso(1, 'Karting', 5_000_00)],
+      [egreso(1, 'Karting', -10_000_00)],
+    )
+
+    expect(categorias[0]).toMatchObject({ diferencia: 15_000_00, variacion: null })
   })
 
   it('da variación cero cuando se gastó lo mismo', () => {

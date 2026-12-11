@@ -99,6 +99,12 @@ export const transaction = sqliteTable(
     categoryId: integer('category_id')
       .notNull()
       .references(() => category.id),
+    // Un reintegro es plata que vuelve por un gasto: va en la categoría de
+    // **egreso** que devuelve y resta de ella, en vez de contar como ingreso.
+    // Así el karting que pagué entero y me devolvieron en parte cuesta lo que
+    // puse de verdad, y no infla los ingresos y los egresos a la vez. Solo vale
+    // con categorías de egreso: lo verifica `crearMovimiento`.
+    refund: integer('refund', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
     index('transaction_date_idx').on(t.date),

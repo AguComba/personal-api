@@ -86,6 +86,7 @@ export type Vinculado =
       monto: number
       fecha: string
       descripcion: string | null
+      reintegro: boolean
       categoria: { nombre: string; tipo: TipoCategoria; color: Color }
     }
 

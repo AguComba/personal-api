@@ -108,6 +108,7 @@ export const volcarBase = (generadoEn: string) => ({
       monto: transaction.amount,
       fecha: transaction.date,
       descripcion: transaction.description,
+      reintegro: transaction.refund,
       cuentaId: transaction.accountId,
       categoriaId: transaction.categoryId,
     })

@@ -54,24 +54,43 @@ export type Comparativa = {
 const sumar = (totales: TotalDeCategoria[], tipo: TipoCategoria) =>
   totales.reduce((suma, fila) => (fila.tipo === tipo ? suma + fila.total : suma), 0)
 
+/** Lo mismo, pero solo con las categorías que quedaron en positivo. */
+const sumarPositivos = (totales: TotalDeCategoria[], tipo: TipoCategoria) =>
+  totales.reduce(
+    (suma, fila) => (fila.tipo === tipo && fila.total > 0 ? suma + fila.total : suma),
+    0,
+  )
+
 /**
  * RF-F5: ingresos, egresos, balance y el desglose por categoría.
  *
  * El porcentaje es **contra el total de su propio tipo**, no contra la suma de
  * todo: una categoría de ingreso medida contra los egresos no significa nada, y
  * las dos barras tienen que llegar a 100 cada una por separado.
+ *
+ * Con reintegros, una categoría de egreso puede cerrar el mes **negativa**: me
+ * devolvieron más de lo que gasté ahí ese mes. `egresos` la descuenta —es plata
+ * que volvió—, pero el porcentaje se mide contra la suma de las positivas y la
+ * negativa va en 0%. Medido contra el neto, las demás sumarían más de 100 y la
+ * negativa tendría una barra de largo negativo.
  */
 export const construirResumen = (mes: string, totales: TotalDeCategoria[]): Resumen => {
   const ingresos = sumar(totales, 'ingreso')
   const egresos = sumar(totales, 'egreso')
-  const porTipo = { ingreso: ingresos, egreso: egresos }
+  const base = {
+    ingreso: sumarPositivos(totales, 'ingreso'),
+    egreso: sumarPositivos(totales, 'egreso'),
+  }
 
   const categorias = totales
     .map((fila) => ({
       ...fila,
       // Un mes sin movimientos de ese tipo da 0, no `NaN`: la barra queda vacía
       // en vez de romper la pantalla.
-      porcentaje: porTipo[fila.tipo] > 0 ? Math.round((fila.total * 100) / porTipo[fila.tipo]) : 0,
+      porcentaje:
+        base[fila.tipo] > 0 && fila.total > 0
+          ? Math.round((fila.total * 100) / base[fila.tipo])
+          : 0,
     }))
     .sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre))
 
@@ -120,6 +139,9 @@ export const compararMeses = (
     .map((fila) => ({
       ...fila,
       diferencia: fila.actual - fila.anterior,
+      // Con reintegros el mes anterior puede haber quedado negativo, y un
+      // porcentaje contra un número negativo da vuelta el sentido: también va
+      // en `null`.
       variacion:
         fila.anterior > 0
           ? Math.round(((fila.actual - fila.anterior) * 100) / fila.anterior)

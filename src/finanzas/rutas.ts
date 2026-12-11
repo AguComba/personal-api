@@ -64,14 +64,15 @@ const cambiosCategoriaSchema = z.object({
 })
 
 // El monto viaja en centavos y **siempre positivo**: el signo lo da el tipo de
-// la categoría (RNF-D1). Sin `fecha` se toma hoy en Córdoba, que es lo que hace
-// la carga rápida de RF-F2.
+// la categoría (RNF-D1), y `reintegro` lo invierte en una de egreso. Sin
+// `fecha` se toma hoy en Córdoba, que es lo que hace la carga rápida de RF-F2.
 const movimientoNuevoSchema = z.object({
   monto: montoSchema,
   fecha: fechaSchema.optional(),
   descripcion: descripcionSchema.optional(),
   cuentaId: z.int().positive(),
   categoriaId: z.int().positive(),
+  reintegro: z.boolean().optional(),
 })
 
 // Todos opcionales: el `PATCH` es parcial y lo que no viene no se toca.
@@ -82,6 +83,7 @@ const cambiosMovimientoSchema = z.object({
   descripcion: descripcionSchema.nullable().optional(),
   cuentaId: z.int().positive().optional(),
   categoriaId: z.int().positive().optional(),
+  reintegro: z.boolean().optional(),
 })
 
 const filtrosMovimientosSchema = z.object({
@@ -288,6 +290,11 @@ rutasFinanzas.post('/movimientos', (req, res) => {
     return
   }
 
+  if (movimiento === 'reintegro-invalido') {
+    res.status(400).json({ error: 'Un reintegro va en una categoría de egreso' })
+    return
+  }
+
   res.status(201).json(movimiento)
 })
 
@@ -323,6 +330,11 @@ rutasFinanzas.patch('/movimientos/:id', (req, res) => {
   const movimiento = actualizarMovimiento(id.data, cambios.data)
   if (movimiento === 'referencia-invalida') {
     res.status(400).json({ error: 'La cuenta o la categoría no existe' })
+    return
+  }
+
+  if (movimiento === 'reintegro-invalido') {
+    res.status(400).json({ error: 'Un reintegro va en una categoría de egreso' })
     return
   }
 

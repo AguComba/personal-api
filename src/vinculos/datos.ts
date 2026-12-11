@@ -51,6 +51,7 @@ const columnasMovimiento = {
   monto: transaction.amount,
   fecha: transaction.date,
   descripcion: transaction.description,
+  reintegro: transaction.refund,
   categoriaNombre: category.name,
   categoriaTipo: category.kind,
   categoriaColor: category.color,
@@ -61,6 +62,7 @@ type FilaMovimiento = {
   monto: number
   fecha: string
   descripcion: string | null
+  reintegro: boolean
   categoriaNombre: string
   categoriaTipo: TipoCategoria
   categoriaColor: Color
@@ -72,6 +74,7 @@ const armarMovimiento = (fila: FilaMovimiento): Vinculado => ({
   monto: fila.monto,
   fecha: fila.fecha,
   descripcion: fila.descripcion,
+  reintegro: fila.reintegro,
   categoria: { nombre: fila.categoriaNombre, tipo: fila.categoriaTipo, color: fila.categoriaColor },
 })
 

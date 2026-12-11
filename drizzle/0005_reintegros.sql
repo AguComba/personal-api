@@ -1,0 +1,1 @@
+ALTER TABLE `transaction` ADD `refund` integer DEFAULT false NOT NULL;

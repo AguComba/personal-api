@@ -268,6 +268,11 @@ Dos convenciones mandan sobre todo lo demás en este módulo:
   en el número: lo da `categoria.tipo`, y **lo dibuja el front**. Un monto con signo
   duplicaría el tipo y dejaría existir un egreso positivo que ninguna validación barata
   detecta.
+- **Un reintegro es un movimiento con `reintegro: true` en la categoría de egreso que
+  devuelve.** Suma en vez de restar, resta del total de esa categoría y **no cuenta como
+  ingreso**: el karting que pagué entero y me devolvieron en parte cuesta lo que puse.
+  Solo vale con categorías de egreso; con una de ingreso, `400`. El front dibuja el signo
+  con los dos datos: egreso sin reintegro, `-`; todo lo demás, `+`.
 - **Las fechas son fechas civiles `YYYY-MM-DD`**, no instantes, y los valores por defecto
   (`fecha` de un movimiento, `mes` de un listado) se calculan en
   `America/Argentina/Cordoba` (RNF-D2). A las 22:30 del 31 de agosto acá, en UTC ya es
@@ -300,6 +305,7 @@ const movimientoSchema = z.object({
   monto: z.number(), // centavos, positivo
   fecha: z.iso.date(), // 'YYYY-MM-DD'
   descripcion: z.string().nullable(),
+  reintegro: z.boolean(), // solo puede ser true en una categoría de egreso
   cuenta: z.object({ id: z.number(), nombre: z.string() }),
   categoria: z.object({
     id: z.number(),
@@ -420,6 +426,7 @@ const movimientoNuevoSchema = z.object({
   descripcion: z.string().trim().max(200).optional(),
   cuentaId: z.int().positive(),
   categoriaId: z.int().positive(),
+  reintegro: z.boolean().optional(), // por defecto, false
 })
 
 // Todos opcionales: el PATCH es parcial y lo que no viene no se toca.
@@ -430,8 +437,12 @@ const cambiosMovimientoSchema = z.object({
   descripcion: z.string().trim().max(200).nullable().optional(),
   cuentaId: z.int().positive().optional(),
   categoriaId: z.int().positive().optional(),
+  reintegro: z.boolean().optional(),
 })
 ```
+
+El `PATCH` valida el estado **resultante**: mover un reintegro a una categoría de ingreso
+sin mandar `reintegro: false` también es `400`.
 
 **Un `POST` acepta una cuenta inactiva** a propósito: sirve para cargar un gasto viejo de
 una tarjeta ya dada de baja. Lo que no la ofrece son los selectores.
@@ -452,8 +463,8 @@ const resumenSchema = z.object({
       nombre: z.string(),
       tipo: tipoCategoriaSchema,
       color: colorSchema,
-      total: z.number(),
-      porcentaje: z.number(), // entero, contra el total de su PROPIO tipo
+      total: z.number(), // neto de reintegros: puede ser negativo
+      porcentaje: z.number(), // entero, contra las positivas de su PROPIO tipo
     }),
   ),
 })
@@ -470,7 +481,7 @@ const comparativaSchema = z.object({
       actual: z.number(),
       anterior: z.number(),
       diferencia: z.number(), // actual - anterior
-      variacion: z.number().nullable(), // % entero; null si el anterior fue 0
+      variacion: z.number().nullable(), // % entero; null si el anterior fue 0 o menos
     }),
   ),
 })
@@ -479,11 +490,14 @@ const comparativaSchema = z.object({
 - **El porcentaje es contra el total del propio tipo**, no contra la suma de todo: una
   categoría de ingreso medida contra los egresos no significa nada, y las dos barras
   llegan a 100 cada una por separado.
+- **Los totales son netos de reintegros.** Si lo devuelto en el mes supera lo gastado, la
+  categoría queda **negativa**: `egresos` la descuenta, pero su porcentaje es 0 y el de
+  las demás se mide contra la suma de las positivas, para que sigan llegando a 100.
 - La comparativa es la **unión** de los dos meses, no la intersección: lo que aparece de
   un solo lado va en 0 del otro. Ordena por diferencia **absoluta** — lo que más se movió
   primero, para arriba o para abajo.
 - `variacion` es **`null`** cuando el mes anterior fue 0, no `100` ni infinito: no existe
-  el porcentaje de aumento sobre nada.
+  el porcentaje de aumento sobre nada. También cuando quedó negativo por un reintegro.
 - Un mes sin movimientos devuelve todo en 0 y la lista vacía. Nunca `NaN`.
 
 #### Códigos
@@ -493,7 +507,7 @@ const comparativaSchema = z.object({
 | `200` | La entidad (`GET /:id`, `PATCH`), el array del listado, o el resumen |
 | `201` | La entidad recién creada (`POST`); `{ cuentas, categorias }` en la semilla |
 | `204` | Sin cuerpo (`DELETE`) |
-| `400` | `{ error: 'Id inválido' \| 'Filtros inválidos' \| 'Cambios inválidos' \| 'Cuenta inválida' \| 'Categoría inválida' \| 'Movimiento inválido' \| 'La cuenta o la categoría no existe' \| 'La categoría destino no sirve' }` |
+| `400` | `{ error: 'Id inválido' \| 'Filtros inválidos' \| 'Cambios inválidos' \| 'Cuenta inválida' \| 'Categoría inválida' \| 'Movimiento inválido' \| 'La cuenta o la categoría no existe' \| 'La categoría destino no sirve' \| 'Un reintegro va en una categoría de egreso' }` |
 | `404` | `{ error: 'No encontrada' }` (cuenta, categoría) / `{ error: 'No encontrado' }` (movimiento) |
 | `409` | `{ error, movimientos }` en los borrados con historia; `{ error: 'Ya hay cuentas o categorías' }` en la semilla |
 
@@ -652,6 +666,7 @@ const vinculadoSchema = z.discriminatedUnion('tipo', [
     monto: z.number(), // centavos, positivo
     fecha: z.iso.date(),
     descripcion: z.string().nullable(),
+    reintegro: z.boolean(),
     categoria: z.object({
       nombre: z.string(),
       tipo: tipoCategoriaSchema,
@@ -749,7 +764,7 @@ y versionarlo en otro lado.
   tareas: [{ id, titulo, descripcion, fecha, completadaEn, creadaEn }],
   cuentas: [{ id, nombre, tipo, activa }],
   categorias: [{ id, nombre, tipo, color }],
-  movimientos: [{ id, monto, fecha, descripcion, cuentaId, categoriaId }],
+  movimientos: [{ id, monto, fecha, descripcion, reintegro, cuentaId, categoriaId }],
   vinculos: [{ id, origen: { tipo, id }, destino: { tipo, id }, creadoEn }],
 }
 ```
