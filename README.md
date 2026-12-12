@@ -69,8 +69,9 @@ ni registro, ni recuperación — hay una sola persona.
   se renueva sola.
 - **Cambiar `SESSION_SECRET` y reiniciar cierra la sesión en todos los dispositivos.**
   Es el único mecanismo de revocación, y es el que hay que usar si se pierde un celular.
-- `COOKIE_SECURE` va en `false` porque la tailnet se sirve por HTTP plano; sobre HTTPS
-  se pone en `true`.
+- `COOKIE_SECURE` va en `false` porque la app se sigue sirviendo también por HTTP
+  plano (por IP, y la CLI), y ahí una cookie `Secure` se descarta. El HTTPS de la
+  etapa 8 convive con eso; pasa a `true` solo si algún día se deja de entrar por IP.
 - Tras 5 contraseñas incorrectas seguidas el login se bloquea 30 s, duplicando hasta
   5 min. El contador es global y en memoria: se reinicia con el proceso.
 
@@ -522,8 +523,11 @@ hasta acá; su `nginx.conf` busca el host `api`, que tiene que resolver al arran
 
 ## Red
 
-Se entra por IP: la de la LAN estando en casa, la de la tailnet estando afuera. **Sin
-dominio y sin HTTPS** (RNF-S4), y por eso `COOKIE_SECURE` va en `false`.
+Se entra por IP sobre HTTP (8080): la de la LAN estando en casa, la de la tailnet
+estando afuera. Y desde la etapa 8, también por HTTPS (8443) en
+`ia-local.<tailnet>.ts.net`, que es lo que deja instalar la PWA en Android (RNF-S4).
+El TLS lo termina el nginx de `personal-web`: a esta API le llega HTTP igual. Como el
+acceso por IP sigue, `COOKIE_SECURE` va en `false`.
 
 El router no hace port forwarding, así que nada de esto se expone a internet (RNF-S1).
 Pero dentro de casa **cualquier dispositivo del wifi llega al puerto**: la contraseña

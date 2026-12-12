@@ -12,8 +12,9 @@ const schema = z.object({
   PASSWORD_HASH: z.string().min(1), // generar con `pnpm hash-password`
   SESSION_SECRET: z.string().min(32), // generar con `openssl rand -hex 32`
 
-  // La tailnet se sirve por HTTP plano: una cookie Secure ahí se descarta sin
-  // aviso. Pasa a true el día que haya HTTPS (Tailscale Serve).
+  // La app se sigue sirviendo también por HTTP plano (por IP, y la CLI), y una
+  // cookie Secure ahí se descarta sin aviso. El HTTPS de la etapa 8 convive con
+  // eso, así que va en false mientras exista el acceso por IP.
   // z.stringbool() y no z.coerce.boolean(), que convierte el string 'false' en true.
   COOKIE_SECURE: z.stringbool().default(false),
 })
